@@ -12,6 +12,8 @@ final class PencilSurfaceView: UIView, UIPencilInteractionDelegate {
     private let projLayer = CALayer()
     private let inkLayer = CALayer()
     private let reticleLayer = CAShapeLayer()
+    private let boardCanvas: InkCanvas
+    private let marksCanvas: InkCanvas
     private var trail: CAShapeLayer?
     private var trailPath = CGMutablePath()
     private var trailPoints = 0
@@ -22,6 +24,8 @@ final class PencilSurfaceView: UIView, UIPencilInteractionDelegate {
 
     init(session: Session) {
         self.session = session
+        boardCanvas = InkCanvas(model: session.board.model, style: .board)
+        marksCanvas = InkCanvas(model: session.annot.marks, style: .marks)
         super.init(frame: .zero)
         backgroundColor = .clear
         isMultipleTouchEnabled = true
@@ -39,7 +43,14 @@ final class PencilSurfaceView: UIView, UIPencilInteractionDelegate {
         reticleLayer.lineWidth = 1.5
         reticleLayer.path = CGPath(ellipseIn: CGRect(x: -9, y: -9, width: 18, height: 18), transform: nil)
         reticleLayer.isHidden = true
-        for l in [areaLayer, projLayer, inkLayer, reticleLayer] { layer.addSublayer(l) }
+        for l in [areaLayer, projLayer] { layer.addSublayer(l) }
+        boardCanvas.image = { [weak session] in session?.board.image($0) }
+        boardCanvas.overlay = { [weak session] ctx, size in session?.board.drawOverlay(ctx, size) }
+        boardCanvas.isHidden = true
+        marksCanvas.isHidden = true
+        addSubview(boardCanvas)
+        addSubview(marksCanvas)
+        for l in [inkLayer, reticleLayer] { layer.addSublayer(l) }
 
         addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
         let pencil = UIPencilInteraction()
@@ -71,7 +82,57 @@ final class PencilSurfaceView: UIView, UIPencilInteractionDelegate {
         projLayer.frame = session.area
         inkLayer.frame = bounds
         CATransaction.commit()
+        placeCanvases()
     }
+
+    /// Board and Mouse show different things in the active area.
+    func modeChanged() {
+        let board = session.mode == .board
+        areaLayer.isHidden = board
+        projLayer.isHidden = board
+        placeCanvases()
+    }
+
+    /// The board over the area in Board mode; the marks over the area in Mouse mode, only while there are marks (with none there is no
+    /// bitmap and no cache). The area is the part of the window the iPad shows, so the whole window is 1 / region of its size and the
+    /// marks are offset to where the region begins.
+    private func placeCanvases() {
+        let a = session.area
+        let board = session.mode == .board
+        boardCanvas.isHidden = !board
+        if board, boardCanvas.frame != a { boardCanvas.frame = a }
+        let showMarks = !board && session.annot.hasMarks && a.width > 0 && session.region.width > 0 && session.region.height > 0
+        if showMarks {
+            marksCanvas.isHidden = false
+            if marksCanvas.frame != a { marksCanvas.frame = a }
+            let whole = CGSize(width: a.width / session.region.width, height: a.height / session.region.height)
+            marksCanvas.whole = whole
+            marksCanvas.offset = CGPoint(x: session.region.minX * whole.width, y: session.region.minY * whole.height)
+            marksCanvas.setNeedsDisplay()
+        } else if !marksCanvas.isHidden {
+            marksCanvas.isHidden = true
+            marksCanvas.release()
+        }
+    }
+
+    func redrawBoard() { boardCanvas.setNeedsDisplay() }
+
+    func redrawMarks() {
+        if session.annot.hasMarks != !marksCanvas.isHidden { placeCanvases() } else { marksCanvas.setNeedsDisplay() }
+    }
+
+    /// A copy of what the board or the marks show slides off to the left over whatever is underneath, then goes.
+    func slideOff(_ which: SlideSource) {
+        let src = which == .board ? boardCanvas : marksCanvas
+        guard !src.isHidden, let snap = src.snapshotView(afterScreenUpdates: false) else { return }
+        snap.frame = src.frame
+        addSubview(snap)
+        UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut]) {
+            snap.transform = CGAffineTransform(translationX: -(src.frame.maxX + 24), y: 0)
+        } completion: { _ in snap.removeFromSuperview() }
+    }
+
+    enum SlideSource { case board, marks }
 
     // MARK: Projection
 

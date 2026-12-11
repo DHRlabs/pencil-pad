@@ -36,7 +36,11 @@ final class Session {
     private(set) var safeTop: CGFloat = 0
     private(set) var pairingNote: String?
     private(set) var searchBlocked = false
-    private(set) var pageURL: URL?
+    private(set) var mode: Mode = .mouse
+    @ObservationIgnored let board = BoardController()
+    @ObservationIgnored let annot = Annotator()
+    /// Bumps when Annotate or the board changes in a way the toolbar shows.
+    private(set) var tick = 0
 
     // MARK: Wiring (not shown)
 
@@ -89,6 +93,11 @@ final class Session {
 
     // Show
     @ObservationIgnored private var showKey = ""
+    /// What the iPad wants to see, as a number the Mac tags each picture with (`rev`): a picture is drawn only if its tag is the
+    /// current one. Bumped whenever the target, the region, Show or the connection changes what a picture should be of.
+    @ObservationIgnored private(set) var projRev = 0
+    private func bumpRev() { projRev = (projRev + 1) % 2147483648 }
+    @ObservationIgnored private var revTag: UInt16 { UInt16(projRev & 0xffff) }
     @ObservationIgnored private var drawnAt = 0.0
     @ObservationIgnored private var shown = 0
 
@@ -139,11 +148,40 @@ final class Session {
         let d = UserDefaults.standard
         aim = AimMode(rawValue: d.string(forKey: "pencilpad.aim") ?? "") ?? .soft
         pressureSeen = d.string(forKey: "pencilpad.pressureSeen") == "1"
-        pairing = Vault.load()
-        pageURL = pairing?.page
+        #if DEBUG
+        pairing = Debug.link.flatMap(Pairing.parse)   // an unsigned Simulator build has no Keychain
+        #endif
+        if pairing == nil { pairing = Vault.load() }
         wantMac = d.string(forKey: "pencilpad.lastMac")
         macName = wantMac ?? ""
         if pairing == nil { phase = .needsPairing }
+        mode = Mode(rawValue: d.string(forKey: "pencilpad.mode") ?? "") ?? .mouse
+        wireControllers()
+    }
+
+    private func wireControllers() {
+        board.send = { [weak self] in self?.send($0) }
+        board.isReady = { [weak self] in self?.ready ?? false }
+        board.toast = { [weak self] text, sticky in self?.showToast(text, sticky: sticky) }
+        board.redraw = { [weak self] in self?.surface?.redrawBoard() }
+        board.slideOff = { [weak self] in self?.surface?.slideOff(.board) }
+        board.onEditing = { [weak self] in
+            self?.tick += 1
+            if self?.board.editing == nil { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+        }
+        board.imageURL = { [weak self] k in self?.imageURL(k) }
+        annot.send = { [weak self] in self?.send($0) }
+        annot.isReady = { [weak self] in self?.ready ?? false }
+        annot.gen = { [weak self] in self?.target?.gen }
+        annot.toast = { [weak self] text, sticky in self?.showToast(text, sticky: sticky) }
+        annot.redraw = { [weak self] in self?.surface?.redrawMarks() }
+        annot.slideOff = { [weak self] in self?.surface?.slideOff(.marks) }
+        annot.changed = { [weak self] in
+            guard let self else { return }
+            self.tick += 1
+            self.surface?.areaChanged()
+        }
+        annot.reconnect = { [weak self] in self?.retry("marks out of step with the Mac") }
     }
 
     func start() {
@@ -164,6 +202,9 @@ final class Session {
         stats.resume()
         statsTimer = stats
         ensureConnected()
+        #if DEBUG
+        Driver.start(self)
+        #endif
     }
 
     private func second() {
@@ -202,7 +243,6 @@ final class Session {
         }
         Vault.save(text)
         pairing = p
-        pageURL = p.page
         pairingNote = nil
         halted = nil
         showToast("Paired")
@@ -359,7 +399,10 @@ final class Session {
         regionSent = ""
         fps = 0
         shown = 0
+        bumpRev()   // whatever the old connection was still sending is not for the next one
         surface?.clearProjection()
+        board.macLost()
+        annot.macLost()
     }
 
     /// Denied (wrong link) and replaced (another page took over) both stop retrying.
@@ -425,6 +468,9 @@ final class Session {
             backoff = Tuning.backoffStart
             regionSent = ""
             showKey = ""
+            annot.notReady()   // the Mac's marks are on their way; so is a picture, asked for again below
+            bumpRev()
+            board.retryImages()
             screens = Self.parseScreens(m["screens"])
             phase = .live
             notePencil()  // a fresh idle period starts when the connection does
@@ -442,8 +488,14 @@ final class Session {
             halt(.denied)
         case "replaced":
             halt(.replaced)
+        case "board":
+            board.onBoard(m)
+        case "annot":
+            annot.onMessage(m)
+        case "pages":
+            board.onPages(m)
         default:
-            break  // pong, and Board messages (Board stays in the web page)
+            break  // pong
         }
     }
 
@@ -454,7 +506,7 @@ final class Session {
               let bytes = nonce.flatMap({ Data(base64Encoded: $0) }), bytes.count >= 16 else { return }
         answered = true  // one hello per connection
         let proof = HMAC<SHA256>.authenticationCode(for: bytes, using: SymmetricKey(data: Data(token.utf8)))
-        send(#"{"t":"hello","proof":"\#(Data(proof).base64EncodedString())"}"#)
+        send(#"{"t":"hello","proof":"\#(Data(proof).base64EncodedString())","v":2}"#)  // v 2: this app numbers what it wants to see (rev) and the Mac tags its frames with it
     }
 
     private static func parseScreens(_ any: Any?) -> [ScreenInfo] {
@@ -468,7 +520,7 @@ final class Session {
     private static func parseTarget(_ any: Any?) -> TargetInfo? {
         guard let d = any as? [String: Any], let id = d["id"] as? String else { return nil }
         return TargetInfo(id: id, name: d["name"] as? String ?? "", w: (d["w"] as? NSNumber)?.doubleValue ?? 0,
-                          h: (d["h"] as? NSNumber)?.doubleValue ?? 0, app: d["app"] as? String)
+                          h: (d["h"] as? NSNumber)?.doubleValue ?? 0, app: d["app"] as? String, gen: jint(d["gen"]))
     }
 
     // MARK: Targets
@@ -498,6 +550,17 @@ final class Session {
         guard let t else { return }
         let changed = target == nil || target!.regionKey != t.regionKey
         let kindChanged = target == nil || target!.kind != t.kind
+        // Every window choice has its own number, even one that picked the same window again. A new one: the marks and the picture
+        // belong to what was there before and go, and nothing is drawn until the Mac has sent this choice's marks.
+        let newChoice = t.gen != nil && t.gen != target?.gen
+        let hadMarks = annot.hasMarks
+        if newChoice {
+            annot.drop()
+            annot.notReady()
+            clearProj()
+            bumpRev()
+            if showKey != "" && showKey != "off" { showKey = "stale" }
+        }
         target = t
         pendingChip = nil
         if t.w > 0 && t.h > 0 { store("aspect", String(t.w / t.h)) }
@@ -510,6 +573,8 @@ final class Session {
             if !showOn { clearProj() }
         }
         if activeTargetID != "window" { closeWindows() }
+        if newChoice && hadMarks { showToast("Marks cleared: the target changed") }
+        tick += 1
         fit()
     }
 
@@ -564,8 +629,14 @@ final class Session {
     // MARK: Layout, zoom and the region
 
     /// What is left of the screen below the toolbar, inside the margins and safe areas.
+    /// Rows in the toolbar: Board has tools and colors on a second row.
+    var barRows: Int { mode == .board ? (narrow ? 3 : 2) : (narrow ? 2 : 1) }
+    /// A narrow screen (an iPad held upright) gives Board's controls a third row.
+    private(set) var narrow = false
+    static func barStack(_ rows: Int) -> CGFloat { CGFloat(rows) * Tuning.barHeight + CGFloat(rows - 1) * Tuning.barRowGap }
+
     private func drawRect() -> (left: CGFloat, top: CGFloat, aw: CGFloat, ah: CGFloat) {
-        let barBottom = max(insets.top, 0) + Tuning.barInset + Tuning.barHeight
+        let barBottom = max(insets.top, 0) + Tuning.barInset + Self.barStack(barRows)
         let top = max(barBottom, insets.top) + Tuning.gap
         let left = insets.left + Tuning.pad
         let right = viewSize.width - insets.right - Tuning.pad
@@ -578,6 +649,8 @@ final class Session {
         if safeTop != top { safeTop = top }
         guard size != viewSize || insets != self.insets || scale != self.scale else { return }
         viewSize = size
+        let n = size.width < 1000
+        if narrow != n { narrow = n }
         self.insets = insets
         self.scale = scale
         fit()
@@ -591,6 +664,16 @@ final class Session {
     private func fit() {
         guard viewSize.width > 0, viewSize.height > 0 else { return }
         let r = drawRect()
+        if mode == .board {   // the board is 16:9, centered in the drawing area
+            var w = r.aw, h = r.aw * 9 / 16
+            if h > r.ah { h = r.ah; w = r.ah * 16 / 9 }
+            area = CGRect(x: r.left + (r.aw - w) / 2, y: r.top + (r.ah - h) / 2, width: w, height: h)
+            region = CGRect(x: 0, y: 0, width: 1, height: 1)
+            if zoomLevel != 1 { zoomLevel = 1 }
+            surface?.areaChanged()
+            queueRegion()
+            return
+        }
         let tw = (target?.w ?? 0) > 0 ? target!.w : cachedAspect()
         let th = (target?.h ?? 0) > 0 ? target!.h : 1
         let v = cam.clamp(aw: Double(r.aw), ah: Double(r.ah), tw: tw, th: th)
@@ -633,7 +716,7 @@ final class Session {
 
     private func flushRegion() {
         regionQueued = false
-        guard let target else { syncShow(); return }
+        guard mode == .mouse, let target else { syncShow(); return }
         let v = [region.minX, region.minY, region.width, region.height].map { r5(Double($0)) }
         let s = v.map { String($0) }.joined(separator: ",")
         let saved = target.regionKey + "=" + s
@@ -643,7 +726,8 @@ final class Session {
         }
         if ready && s != regionSent {
             regionSent = s
-            send(#"{"t":"region","x":\#(v[0]),"y":\#(v[1]),"w":\#(v[2]),"h":\#(v[3])}"#)
+            bumpRev()   // the old picture may stay until a frame made for this part arrives; none made for the old part is drawn
+            send(#"{"t":"region","x":\#(v[0]),"y":\#(v[1]),"w":\#(v[2]),"h":\#(v[3]),"rev":\#(projRev)}"#)
         }
         syncShow()
     }
@@ -652,6 +736,7 @@ final class Session {
     // pinch around their midpoint and drag, one finger drags. When the fingers lift the gesture ends and Zoom disarms.
 
     func toggleZoom() {
+        guard mode == .mouse else { return }
         armZoom(!zoomArmed)
         if zoomArmed { showToast("Pinch or drag on the screen to zoom") }
     }
@@ -676,7 +761,7 @@ final class Session {
     }
 
     func zoomBegan(_ id: ObjectIdentifier, at p: CGPoint) -> Bool {
-        guard zoomArmed, !penActive, zoomPtrs.count < 2 else { return false }
+        guard zoomArmed, mode == .mouse, !penActive, zoomPtrs.count < 2 else { return false }
         zoomPtrs[id] = p
         zoomRebase()
         return true
@@ -737,7 +822,7 @@ final class Session {
     /// Tells the Mac to start, resize or stop: on a resize, a target change or a region change, once each. An app that is
     /// not in the foreground gets no picture.
     private func syncShow() {
-        let want = showOn && ready && target != nil && active && area.width > 0 && inputAllowed
+        let want = showOn && mode == .mouse && ready && target != nil && active && area.width > 0 && inputAllowed
         var key = "off"
         if want, let t = target {
             let (w, h) = projSize()
@@ -747,7 +832,8 @@ final class Session {
         showKey = key
         if want {
             let (w, h) = projSize()
-            send(#"{"t":"show","on":true,"w":\#(w),"h":\#(h)}"#)
+            bumpRev()   // a new stream, a resize, another window or another part: whatever arrives for the old one is not drawn
+            send(#"{"t":"show","on":true,"w":\#(w),"h":\#(h),"rev":\#(projRev)}"#)
         } else {
             send(#"{"t":"show","on":false}"#)
         }
@@ -781,11 +867,11 @@ final class Session {
         return max(0, Tuning.projPenSeconds - (ProcessInfo.processInfo.systemUptime - drawnAt))
     }
 
-    func wantsFrame(_ gen: Int) -> Bool { gen == linkGen && showOn && ready && active }
+    func wantsFrame(_ gen: Int, tag: UInt16) -> Bool { gen == linkGen && showOn && mode == .mouse && ready && active && tag == revTag }
 
-    func present(_ image: UIImage?, n: UInt32, gen: Int) {
+    func present(_ image: UIImage?, n: UInt32, tag: UInt16, gen: Int) {
         guard gen == linkGen else { return }
-        if let image, let cg = image.cgImage, wantsFrame(gen) {
+        if let image, let cg = image.cgImage, wantsFrame(gen, tag: tag) {  // checked again after the decode, right before painting
             surface?.display(cg)
             drawnAt = ProcessInfo.processInfo.systemUptime
             shown += 1
@@ -820,17 +906,57 @@ final class Session {
         return pressureSeen ? "A light touch aims, press to click" : "Waiting for Pencil pressure"
     }
 
-    func showToast(_ text: String) {
+    /// `sticky`: stays until the next toast replaces it (a save in progress).
+    func showToast(_ text: String, sticky: Bool = false) {
         toast = text
         toastItem?.cancel()
+        toastItem = nil
+        if sticky { return }
         let item = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.toast = nil } }
         toastItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: item)
     }
 
-    func openBoard() {
-        guard let pageURL else { return }
-        UIApplication.shared.open(pageURL)
+    // MARK: Mode, Board and Annotate
+
+    func setMode(_ m: Mode) {
+        guard m != mode else { return }
+        board.finishEditor()
+        mode = m
+        UserDefaults.standard.set(m.rawValue, forKey: "pencilpad.mode")
+        closeWindows()
+        armZoom(false)
+        if m == .board {
+            clearProj()
+            annot.off()   // the marks stay on the Mac
+            setRight(false)   // a right-click armed for the mouse must not wait behind the board
+            if ready { board.requestOpen() }
+        }
+        tick += 1
+        surface?.modeChanged()
+        fit()
+    }
+
+    /// Annotate is offered in Mouse mode while a Mac window is the target.
+    var annotateAvailable: Bool { mode == .mouse && activeTargetID == "window" }
+
+    func toggleAnnotate() {
+        guard annotateAvailable || annot.on else { return }
+        if !annot.on { setRight(false) }   // a right-click armed for the mouse must not wait behind the marks
+        annot.toggle(windowTarget: annotateAvailable)
+    }
+
+    /// The Mac's page for a stored picture: the host and port the socket reached, one port down (the socket is page port + 1).
+    private func imageURL(_ k: String) -> URL? {
+        guard let token = pairing?.token, let remote = link?.remote, case let .hostPort(host, port) = remote, port.rawValue > 1 else { return nil }
+        let name: String
+        switch host {
+        case .ipv6(let a): name = "[" + a.debugDescription.replacingOccurrences(of: "%", with: "%25") + "]"
+        case .ipv4(let a): name = String(a.debugDescription.split(separator: "%")[0])
+        case .name(let n, _): name = n
+        @unknown default: return nil
+        }
+        return URL(string: "http://\(name):\(port.rawValue - 1)/\(token)/img/\(k)")
     }
 
     private func setPencilDown(_ on: Bool) { if pencilDown != on { pencilDown = on } }
@@ -855,6 +981,9 @@ final class Session {
         store("pressureSeen", "1")
     }
 
+    /// A Pencil that reports no pressure counts as a medium press.
+    private func annotPressure(_ p: Double) -> Double { p > 0 ? p : 0.5 }
+
     private func normX(_ x: CGFloat) -> Double { r5(clamp01(Double((x - area.minX) / area.width))) }
     private func normY(_ y: CGFloat) -> Double { r5(clamp01(Double((y - area.minY) / area.height))) }
     private func toTargetX(_ n: Double) -> Double { r5(clamp01(Double(region.minX) + n * Double(region.width))) }
@@ -872,10 +1001,19 @@ final class Session {
             return false
         }
         guard !penActive, zoomPtrs.isEmpty, inArea(s.x, s.y) else { return false }
+        guard !(mode == .board && board.editing != nil) else { return false }   // while text is typed the Pencil does not draw
         notePencil()
         penActive = true
         setPencilDown(true)
         notePressure(s.p)
+        if mode == .board {   // Board: ink, never mouse
+            board.down(x: normX(s.x), y: normY(s.y), p: s.p, sx: Double(s.x), sy: Double(s.y))
+            return true
+        }
+        if annot.on {   // Annotate: ink over the window, never mouse (and not while matching up after a connect)
+            if annot.ready { annot.down([toTargetX(normX(s.x)), toTargetY(normY(s.y))], pressure: annotPressure(s.p)) }
+            return true
+        }
         tx = s.tx
         ty = s.ty
         if s.p >= aimAt {
@@ -894,6 +1032,15 @@ final class Session {
     func penMoved(_ samples: [Sample]) {
         guard penActive else { return }
         notePencil()
+        if mode == .board {
+            board.move(samples.map { (normX($0.x), normY($0.y), $0.p, Double($0.x), Double($0.y)) })
+            board.flush()
+            return
+        }
+        if annot.on {
+            if annot.isLive { annot.move(samples.map { (toTargetX(normX($0.x)), toTargetY(normY($0.y)), annotPressure($0.p)) }) }
+            return
+        }
         for s in samples { contactPoint(s) }
         flushAim()
         surface?.inkFlush()  // the trail's path is set once per touch event, not once per coalesced sample
@@ -971,6 +1118,16 @@ final class Session {
     /// The Pencil lifted at `s`. An aim-only touch sends nothing on lift.
     func penUp(_ s: Sample) {
         guard penActive else { return }
+        if mode == .board {
+            board.up()
+            endPen()
+            return
+        }
+        if annot.on || annot.isLive {
+            annot.lift((toTargetX(normX(s.x)), toTargetY(normY(s.y))))
+            endPen()
+            return
+        }
         lastX = toTargetX(normX(s.x))
         lastY = toTargetY(normY(s.y))
         if stroke { send(#"{"t":"up","x":\#(lastX),"y":\#(lastY)}"#) }
@@ -979,6 +1136,8 @@ final class Session {
 
     /// Closes any open stroke: cancelled touch, app inactive, socket teardown. Safe to call at any time.
     func releaseStroke() {
+        if mode == .board { board.lift() }
+        annot.lift(nil)
         if stroke { send(#"{"t":"up","x":\#(lastX),"y":\#(lastY)}"#) }
         if penActive { endPen() }
         stroke = false
@@ -996,7 +1155,7 @@ final class Session {
 
     /// Hardware hover: the Pencil above the glass moves the cursor.
     func hover(_ x: CGFloat, _ y: CGFloat) {
-        guard !penActive, ready, zoomPtrs.isEmpty, inArea(x, y), inputAllowed else { return }
+        guard !penActive, ready, mode == .mouse, !annot.on, zoomPtrs.isEmpty, inArea(x, y), inputAllowed else { return }
         notePencil()
         let X = normX(x), Y = normY(y)
         send(#"{"t":"hover","x":\#(toTargetX(X)),"y":\#(toTargetY(Y))}"#)

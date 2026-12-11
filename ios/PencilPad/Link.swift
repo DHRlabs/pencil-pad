@@ -13,6 +13,8 @@ final class Link {
 
     var onEvent: ((Event) -> Void)?
     private(set) var isOpen = false
+    /// Where the connection actually reached the Mac (an address and port), once it is open.
+    var remote: NWEndpoint? { conn.currentPath?.remoteEndpoint }
     private var done = false
     private let conn: NWConnection
 
@@ -20,12 +22,18 @@ final class Link {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true  // a Pencil sample goes out now, not after Nagle's wait
         let params = NWParameters(tls: nil, tcp: tcp)
-        params.includePeerToPeer = true
+        if case .service = endpoint { params.includePeerToPeer = true }  // a Bonjour name may be reached over Apple's direct link; an address is not
         let ws = NWProtocolWebSocket.Options(.version13)
         ws.autoReplyPing = true
         ws.maximumMessageSize = 16 * 1024 * 1024  // projection frames are JPEGs, well past the 64 KB the Mac accepts
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
-        conn = NWConnection(to: endpoint, using: params)
+        // A WebSocket over a bare address needs its URL for the handshake (a Bonjour service name does not).
+        var target = endpoint
+        if case let .hostPort(host, port) = endpoint {
+            let name = "\(host)".contains(":") ? "[\(host)]" : "\(host)"
+            if let url = URL(string: "ws://\(name):\(port.rawValue)/") { target = .url(url) }
+        }
+        conn = NWConnection(to: target, using: params)
     }
 
     func start() {

@@ -22,8 +22,14 @@ enum Tuning {
     static let projMax: CGFloat = 2048 // longest side asked for, in device pixels
     static let projPenSeconds = 0.1    // while the Pencil is down a picture is shown at most this often
     static let barHeight: CGFloat = 52
+    static let barRowGap: CGFloat = 6
     static let barInset: CGFloat = 8
     static let backoffStart = 500, backoffCap = 5000
+}
+
+/// What the Pencil does: drive the Mac's cursor, or draw on the board.
+enum Mode: String, Sendable {
+    case mouse, board
 }
 
 /// Aim (the Wacom tip threshold): a touch lighter than this moves the cursor without clicking.
@@ -71,6 +77,8 @@ struct TargetInfo: Equatable, Sendable {
     let w: Double
     let h: Double
     let app: String?
+    /// The number of the Mac's target choice (see Annotate in AGENTS.md); nil from a Mac that sends none.
+    var gen: Int? = nil
 
     /// Each screen keeps its own region; every window target is just "window", so those are kept per app.
     var regionKey: String { id == "window" && !(app ?? "").isEmpty ? "window:" + app! : id }
@@ -111,6 +119,8 @@ enum Debug {
     static let onlyApp = value("-debugOnlyApp")
     /// -debugHost <host:port>: connect straight to that WebSocket instead of browsing Bonjour.
     static let host = value("-debugHost")
+    /// -debugLink <link or token>: pair with that Mac without pasting.
+    static let link = value("-debugLink")
     /// -debugPressure <0...1>: the pressure a finger-as-Pencil touch reports.
     static let pressure: Double? = value("-debugPressure").flatMap(Double.init)
     /// -debugPressureRamp: a finger-as-Pencil touch starts at 0.05, rises to 0.35 over 1.2 s, then drops to 0.02 (to try
@@ -124,6 +134,7 @@ enum Debug {
     static let fingerAsPencil = false
     static let onlyApp: String? = nil
     static let host: String? = nil
+    static let link: String? = nil
     static let pressure: Double? = nil
     static let pressureRamp = false
     static let idleSeconds: Double? = nil
