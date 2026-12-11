@@ -95,6 +95,8 @@ enum Driver {
             s.toggleWindows()
             for _ in 0..<80 where !s.windowsLoaded { await sleep(0.1) }
             if let w = s.windows.first(where: { $0.app == v }) { s.pick(window: w.id) } else { log.notice("driver: no window of \(v, privacy: .public): \(s.windows.map(\.app).joined(separator: ","), privacy: .public)") }
+        case "image":   // a picture already stored on the Mac under id `v`, placed as a paste would
+            s.board.inkOp(["op": "image", "id": s.board.model.nextId(), "img": v, "x": 0.55, "y": 0.45, "w": 0.4, "h": 0.4])
         case "chip":
             s.tapChip(v)
         default:

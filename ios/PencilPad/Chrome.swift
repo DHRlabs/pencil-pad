@@ -174,16 +174,8 @@ private struct MouseBar: View {
     }
 
     var body: some View {
-        if s.narrow {
-            BarRow(s: s) { targets }
-            BarRow(s: s, lead: false) { tools }
-        } else {
-            BarRow(s: s) {
-                targets
-                Rule()
-                tools
-            }
-        }
+        BarRow(s: s) { targets }
+        BarRow(s: s, lead: false) { tools }
     }
 }
 
@@ -214,24 +206,6 @@ private struct BoardBars: View {
             IconButton(symbol: "arrow.uturn.forward", label: "Redo") { s.press { b.redo() } }.disabled(!b.canRedo)
             IconButton(symbol: "trash", label: "Clear the board") { s.press { b.clear() } }.disabled(!b.hasInk)
             IconButton(symbol: "square.grid.2x2", label: "Background: \(b.background)") { s.press { b.cycleBackground() } }
-        }
-        BarRow(s: s, lead: false) {
-            ForEach(BoardController.colors, id: \.self) { c in
-                Button { s.press { b.finishEditor(); b.setColor(c) } } label: {
-                    Circle().fill(Color(UIColor(hex: c))).frame(width: 24, height: 24)
-                        .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
-                        .padding(5)
-                        .overlay(Circle().stroke(b.color == c ? accent : .clear, lineWidth: 2))
-                        .frame(width: 38, height: 38)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Color \(c)")
-            }
-            Rule()
-            ForEach(BoardController.sizes, id: \.value) { z in
-                TextButton(text: z.name, label: "Size \(z.name)", on: b.size == z.value) { s.press { b.finishEditor(); b.setSize(z.value) } }
-            }
             if !s.narrow { Rule(); ExportButtons(s: s) }
         }
         BarRow(s: s, lead: false) {

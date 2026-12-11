@@ -349,8 +349,9 @@ final class BoardController {
         guard images[k] == nil, imageState[k] == nil else { return }
         guard let url = imageURL(k) else { return }
         imageState[k] = "loading"
-        URLSession.shared.dataTask(with: url) { [weak self] data, response, _ in
+        URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
             let ok = (response as? HTTPURLResponse)?.statusCode == 200
+            if !ok { log.notice("image \(k, privacy: .public): not loaded (status \((response as? HTTPURLResponse)?.statusCode ?? -1), error \(error.map { "\($0)" } ?? "none", privacy: .public))") }
             let image = ok ? data.flatMap { UIImage(data: $0)?.preparingForDisplay() } : nil
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {

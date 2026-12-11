@@ -629,8 +629,8 @@ final class Session {
     // MARK: Layout, zoom and the region
 
     /// What is left of the screen below the toolbar, inside the margins and safe areas.
-    /// Rows in the toolbar: Board has tools and colors on a second row.
-    var barRows: Int { mode == .board ? (narrow ? 3 : 2) : (narrow ? 2 : 1) }
+    /// Rows in the toolbar: Mouse has its targets on the first and its tools on the second; Board has tools, colors, and pages.
+    var barRows: Int { mode == .board ? (narrow ? 3 : 2) : 2 }
     /// A narrow screen (an iPad held upright) gives Board's controls a third row.
     private(set) var narrow = false
     static func barStack(_ rows: Int) -> CGFloat { CGFloat(rows) * Tuning.barHeight + CGFloat(rows - 1) * Tuning.barRowGap }
