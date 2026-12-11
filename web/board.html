@@ -65,6 +65,7 @@
     apply(msg) {
       if (!msg || typeof msg !== 'object') return;
       if (msg.t === 'board' && msg.op !== 'bg') return;   // open, close, copy, save, state are not board content
+      if (msg.t === 'ink' && msg.op === 'next') slideOff();   // the page just drawn slides off to the left, then the board is empty
       board.apply(msg);
       schedule();
     },
@@ -77,7 +78,31 @@
       render(board, off.getContext('2d'), 3840, 2160);
       return off.toDataURL('image/png');
     },
+    // The same for a board given whole (the ops of one saved page), on a board of its own: the live board is not touched.
+    async pngOf(ops) {
+      const own = createBoard();
+      for (const o of Array.isArray(ops) ? ops : []) own.apply(o);
+      await own.imagesReady();
+      const off = document.createElement('canvas');
+      off.width = 3840; off.height = 2160;
+      render(own, off.getContext('2d'), 3840, 2160);
+      return off.toDataURL('image/png');
+    },
   };
+
+  // Next page: a copy of what is drawn now slides off to the left over the board, which is empty underneath.
+  function slideOff() {
+    if (!(canvas.width > 0 && canvas.height > 0)) return;
+    draw();
+    const c = document.createElement('canvas');
+    c.width = canvas.width; c.height = canvas.height;
+    c.getContext('2d').drawImage(canvas, 0, 0);
+    const r = canvas.getBoundingClientRect();
+    Object.assign(c.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    document.body.append(c);
+    const go = c.animate([{ transform: 'translateX(0)' }, { transform: `translateX(${-(r.right + 24)}px)` }], { duration: 300, easing: 'cubic-bezier(.4,0,.2,1)' });
+    go.onfinish = go.oncancel = () => c.remove();
+  }
 
   window.addEventListener('resize', resize);
   resize();
