@@ -10,7 +10,7 @@ import UIKit
 @Observable
 final class Session {
     enum Phase: Equatable {
-        case needsPairing, choosing, searching, connecting, live, retrying, denied, replaced
+        case needsPairing, demo, choosing, searching, connecting, live, retrying, denied, replaced
     }
 
     // MARK: What the screen shows
@@ -245,11 +245,22 @@ final class Session {
         pairing = p
         pairingNote = nil
         halted = nil
+        phase = .searching
         showToast("Paired")
         resetConnection()
     }
 
     /// Asks for a new link (the Mac refused the old one, or the user wants to pair with another Mac).
+    /// The Board with no Mac: it draws and keeps pages here; copying, saving and Mouse mode wait for a Mac.
+    func startDemo() {
+        halted = nil
+        retryItem?.cancel()
+        retryItem = nil
+        dropLink()
+        phase = .demo
+        if mode != .board { setMode(.board) } else { fit() }
+    }
+
     func pairAgain() {
         pairingNote = nil
         halted = nil
@@ -282,6 +293,7 @@ final class Session {
     /// The one place that decides what to do about the connection.
     private func ensureConnected() {
         guard active, halted == nil else { return }
+        if phase == .demo { return }
         guard pairing != nil else { phase = .needsPairing; return }
         guard link == nil, retryItem == nil else { return }  // connecting, live, or waiting out a backoff
         if let host = Debug.host {
@@ -920,7 +932,7 @@ final class Session {
     // MARK: Mode, Board and Annotate
 
     func setMode(_ m: Mode) {
-        guard m != mode else { return }
+        guard m != mode, phase != .demo || m == .board else { return }
         board.finishEditor()
         mode = m
         UserDefaults.standard.set(m.rawValue, forKey: "pencilpad.mode")

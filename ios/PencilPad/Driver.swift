@@ -37,6 +37,8 @@ enum Driver {
             await sleep((step["s"] as? Double) ?? 1)
         case "waitLive":
             for _ in 0..<200 where !s.isLive { await sleep(0.1) }
+        case "demo":
+            s.startDemo()
         case "mode":
             s.setMode(v == "board" ? .board : .mouse)
         case "tool":

@@ -92,7 +92,7 @@ struct Chrome: View {
                 .allowsHitTesting(!s.pencilDown)
                 if let e = s.board.editing, s.mode == .board { EditorView(s: s, e: e).id(e) }
                 if s.windowsOpen { WindowMenu(s: s, anchor: chip).allowsHitTesting(!s.pencilDown) }
-                if s.phase != .live { StatusCard(s: s).allowsHitTesting(!s.pencilDown) }
+                if s.phase != .live && s.phase != .demo { StatusCard(s: s).allowsHitTesting(!s.pencilDown) }
                 Badge(s: s)
             }
             ToastView(text: s.toast)
@@ -126,7 +126,7 @@ private struct BarRow<Content: View>: View {
         HStack(spacing: 6) {
             if lead {
                 StatusPill(s: s)
-                ModeSwitch(s: s)
+                if s.phase != .demo { ModeSwitch(s: s) }
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) { content }.padding(.horizontal, 4)
@@ -301,13 +301,14 @@ private struct StatusPill: View {
         case .choosing: "Choose a Mac"
         case .replaced: "Open elsewhere"
         case .needsPairing, .denied: "Not paired"
+        case .demo: "No Mac"
         }
     }
 
     private var color: Color {
         switch s.phase {
         case .live: .green
-        case .connecting, .retrying, .searching, .choosing: .orange
+        case .connecting, .retrying, .searching, .choosing, .demo: .orange
         case .replaced, .needsPairing, .denied: .red
         }
     }
@@ -626,6 +627,8 @@ private struct PairingView: View {
                     if let text = strings.first { s.pair(with: text) }
                 }
                 .buttonBorderShape(.capsule).controlSize(.large).tint(accent)
+                Button("Try the Board without a Mac") { s.startDemo() }
+                    .buttonStyle(.bordered).tint(.white).controlSize(.large)
                 if let note = s.pairingNote {
                     Text(note).font(.callout).foregroundStyle(.orange).multilineTextAlignment(.center).frame(maxWidth: 520)
                 }

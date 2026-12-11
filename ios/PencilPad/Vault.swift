@@ -1,11 +1,9 @@
 import Foundation
 import Security
 
-/// What the iPad knows about the Mac it is paired with: the token, and the page link it came from when there was one.
+/// What the iPad knows about the Mac it is paired with: the token.
 struct Pairing: Equatable, Sendable {
     let token: String
-    /// The Mac's web page, only when the pasted text was the whole link. Used by the Board button.
-    let page: URL?
 
     /// "Copy iPad link" on the Mac puts `http://<host>.local:8710/<token>/` on the clipboard. The token is the first
     /// path segment. A bare token (22+ base64url characters) is taken as is.
@@ -13,9 +11,9 @@ struct Pairing: Equatable, Sendable {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = URL(string: t), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host != nil {
             guard let first = url.pathComponents.first(where: { $0 != "/" }), valid(first) else { return nil }
-            return Pairing(token: first, page: url)
+            return Pairing(token: first)
         }
-        return valid(t) ? Pairing(token: t, page: nil) : nil
+        return valid(t) ? Pairing(token: t) : nil
     }
 
     private static func valid(_ s: String) -> Bool {

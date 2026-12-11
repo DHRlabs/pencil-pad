@@ -229,9 +229,10 @@ final class PencilSurfaceView: UIView, UIPencilInteractionDelegate {
 
     // MARK: Touches
 
-    /// Only the Pencil drives the Mac. (A debug build run with -debugFingerAsPencil lets a finger stand in for it.)
+    /// Only the Pencil drives the Mac or draws on a connected Board. (A debug build run with -debugFingerAsPencil lets a finger stand in for it.)
     private func isPen(_ t: UITouch) -> Bool {
         if t.type == .pencil { return true }
+        if session.phase == .demo, t.type == .direct, !palm(t) { return true }   // with no Mac connected a finger draws too, so the Board can be tried without a Pencil
         return Debug.fingerAsPencil && t.type == .direct && !session.zoomArmed
     }
 

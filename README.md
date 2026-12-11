@@ -64,7 +64,7 @@ Compatibility follows Apple's own list: [Apple Pencil compatibility](https://sup
 ## Features
 
 - Works over the local network only, with nothing loading from the internet.
-- No app to install on the iPad. It is a web page you add to the Home Screen.
+- No app needed on the iPad: the page runs in Safari from the Home Screen, or use the native iPad app.
 - A secure link with a token pairs the iPad. No input is accepted until the page proves that token.
 - Pencil only for the cursor, so a resting palm does nothing.
 - Mouse mode and Board mode, picked on the iPad.
@@ -75,6 +75,19 @@ Compatibility follows Apple's own list: [Apple Pencil compatibility](https://sup
 - Next page in Board mode: keep every page you draw during a call, then save them all at once as PNGs and one PDF.
 - Undo, redo, and Escape buttons send those keys to the Mac.
 - Menu bar app with no Dock icon. It opens at login once it is installed in Applications.
+
+## The iPad app
+
+PencilPad also comes as a native iPad app (`ios/`), an additional client for the same Mac app. It speaks the same wire protocol as the page, so the Mac app serves both.
+
+- Needs iPadOS 17 or later, an iPad from the [supported list](#supported-ipads-and-pencils) that runs it, and the PencilPad Mac app. The page still works on iPads that stop at iPadOS 16.
+- Finds the Mac by name over Bonjour, on shared Wi-Fi or over Apple's direct iPad-to-Mac link with no shared network. Pair once: choose **Copy iPad link** in the Mac menu, then tap **Paste** in the app. The app signs the Mac's challenge with the token and never sends the token itself.
+- Mouse mode, Aim, Zoom, the window picker, Show, Annotate (Save, Clear, Next page), Board with every tool, pasted pictures, Next page and Save all, and the Undo, Redo and Esc buttons, as on the page.
+- The Board keeps working with no Mac: **Try the Board without a Mac** on the first screen opens it, and a finger draws there too. Copy, Save, Paste and Mouse mode need the Mac.
+- The board and the page pile are kept on the iPad in the app's own storage.
+- Uses Apple frameworks only, and loads nothing from the internet. The Mac's pasted pictures are fetched over the local network.
+
+Build it with Xcode (the project is `ios/PencilPad.xcodeproj`, scheme `PencilPad`), for a device or for the iOS Simulator. App Store metadata, review notes and the release steps are in [docs/APP_STORE.md](docs/APP_STORE.md); the privacy policy is [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Install
 
