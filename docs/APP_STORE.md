@@ -74,7 +74,7 @@ PencilPad is a client for a free companion Mac app (menu bar, macOS 15+) that tu
 
 Without a Mac: on the first screen tap "Try the Board without a Mac". The whole Board (pen, marker, eraser, shapes, text, sticky notes, backgrounds, undo and redo, Next page, page pile) works there, and a finger draws as well as a Pencil. Copy, Save, Paste and Mouse mode need the Mac.
 
-With a Mac: download PencilPad-mac.zip from https://github.com/DHRlabs/pencil-pad/releases (notarized), open it, allow Accessibility and Local Network, click the pencil icon in the menu bar, choose "Copy iPad link", then in the iPad app tap Paste. The app finds the Mac by Bonjour and connects. Mouse mode needs an Apple Pencil; with a finger only the toolbar, Zoom, and Annotate and Board buttons respond (by design a finger never moves the Mac cursor).
+With a Mac: download PencilPad-mac.zip from https://github.com/DHRlabs/pencil-pad/releases (notarized), open it, allow Accessibility and Local Network, click the pencil icon in the menu bar, choose "Copy iPad link", then in the iPad app tap Paste. The app finds the Mac by Bonjour and connects. Mouse mode, Annotate, and drawing on a connected Board need an Apple Pencil; by design a finger never moves the Mac cursor or draws on a connected board, and only presses buttons and zooms.
 
 Local Network permission is used to find and talk to the user's own Mac. Nothing is sent to the internet.
 ```
