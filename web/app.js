@@ -420,6 +420,9 @@ function onMessage(data) {
     case 'annot':
       onAnnot(m);
       break;
+    case 'pages':
+      onPages(m);
+      break;
   }
 }
 
@@ -1108,7 +1111,7 @@ function sendOp(o) {
 function inkOp(o) {
   board.apply(o);
   if (ready) sendOp(o);
-  if (o.op !== 'pts' && o.op !== 'begin') saveSoon();   // an open stroke is saved when it ends
+  if (o.op !== 'pts' && o.op !== 'begin' && o.op !== 'next') saveSoon();   // an open stroke is saved when it ends; Next page saves once its page is kept
   if (o.op !== 'pts') bUI();
   wake();
 }
@@ -1157,6 +1160,7 @@ function checkExport() {
 }
 
 function sendExport(what) {
+  if (what === 'pages') { sendPages(); return; }
   send(`{"t":"board","op":"${what}"}`);
   if (what !== 'save') return;
   toast('Saving…', true);   // the done message replaces this
@@ -1173,6 +1177,7 @@ function macLost() {
   syncClosed();
   if (pendingExport) { clearTimeout(pendingExport.timer); pendingExport = null; }
   if (pendingSave) { clearTimeout(pendingSave); pendingSave = 0; toast('Connection lost during the save'); }
+  if (pagesSaving) { clearTimeout(pagesSaving.timer); pagesSaving = null; toast('Connection lost during the save'); }
   annotReady = false;   // nothing is drawn, cleared or saved until the next hello has matched the marks up
   if (annotSaving) { clearTimeout(annotSaving.timer); annotSaving = null; toast('Connection lost during the save'); }
   annotUI();
@@ -1195,6 +1200,115 @@ function placeImage(m) {
   const s = Math.min(PASTE_FIT * 16 / pw, PASTE_FIT * 9 / ph);
   const w = pw * s / 16, h = ph * s / 9;
   inkOp({ op: 'image', id: board.nextId(), img: m.img, x: r5((1 - w) / 2), y: r5((1 - h) / 2), w: r5(w), h: r5(h) });
+}
+
+// ---------- Pages ----------
+
+// Next page keeps the page on the board in a pile and starts an empty one on both boards. The pile lives in memory and is
+// mirrored in IndexedDB, one record per page (a dense page is far past what localStorage holds). The board snapshot is only
+// emptied after the page is stored, so a reload never loses one (at worst it shows a page twice). A failed write is told.
+// Save all sends the pile and the current page to the Mac, which writes them to a new folder on the Desktop.
+
+const SPLIT = 40000;         // most bytes of ops in one `pages` frame (the limit is 60 KB)
+const pile = [];             // each kept page: the ops that rebuild it (board.toOps())
+let pileLoaded = false, pagesSaving = null, pagesRid = 0, pagesDb = null;
+const pagenoEl = $('pageno'), saveAllBtn = bar.querySelector('[data-b="saveall"]');
+
+function pagesDB() {
+  return pagesDb || (pagesDb = new Promise((resolve, reject) => {
+    const r = indexedDB.open('pencilpad', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('pages', { keyPath: 'n' });
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = r.onblocked = () => reject(r.error || new Error('blocked'));
+  }));
+}
+
+// One transaction on the pile's store; resolves with fn's request result once it has committed.
+function pagesTx(fn) {
+  return pagesDB().then((d) => new Promise((resolve, reject) => {
+    const t = d.transaction('pages', 'readwrite'), out = fn(t.objectStore('pages'));
+    t.oncomplete = () => resolve(out && out.result);
+    t.onerror = t.onabort = () => reject(t.error);
+  }));
+}
+
+const pileFailed = () => toast('Pages could not be kept on this iPad. Save all soon so none are lost');
+
+if (board) {
+  pagesTx((st) => st.getAll())
+    .then((rows) => { pile.push(...rows.sort((a, b) => a.n - b.n).map((r) => r.ops).filter(Array.isArray)); })
+    .catch(pileFailed)
+    .finally(() => { pileLoaded = true; bUI(); });
+}
+
+// A copy of what `src` shows slides off to the left over whatever is underneath.
+function slideOff(src) {
+  if (!(src.width > 0 && src.height > 0)) return;
+  const c = document.createElement('canvas');
+  c.width = src.width; c.height = src.height;
+  c.getContext('2d').drawImage(src, 0, 0);
+  const r = src.getBoundingClientRect();
+  c.className = 'slide';
+  Object.assign(c.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+  document.body.append(c);
+  const go = c.animate([{ transform: 'translateX(0)' }, { transform: `translateX(${-(r.right + 24)}px)` }], { duration: 300, easing: 'cubic-bezier(.4,0,.2,1)' });
+  go.onfinish = go.oncancel = () => c.remove();
+}
+
+function nextPage() {
+  if (!pileLoaded) { toast('Loading your pages…'); return; }
+  if (!board.items.length) { toast('This page is empty'); return; }
+  boardLift();   // an open stroke or shape ends on this page
+  drawInk();
+  const ops = board.toOps(), n = pile.length;
+  pile.push(ops);
+  pagesTx((st) => st.put({ n, ops })).catch(pileFailed).finally(saveNow);
+  slideOff(ink);
+  inkOp({ op: 'next' });   // the Mac window slides its copy off and empties too
+}
+
+function pagesUI() {
+  pagenoEl.textContent = `Page ${pile.length + 1}`;
+  saveAllBtn.hidden = !pile.length;
+  saveAllBtn.querySelector('span').textContent = `Save all (${pile.length + (board.items.length ? 1 : 0)})`;
+}
+
+function saveAll() {
+  if (pagesSaving) return;
+  exportBoard('pages');
+}
+
+function sendPages() {
+  const list = pile.slice(), kept = list.length;
+  if (board.items.length) list.push(board.toOps());
+  if (!list.length) { toast('No pages to save'); return; }
+  const rid = ++pagesRid, enc = new TextEncoder();
+  send(JSON.stringify({ t: 'pages', op: 'begin', rid }));
+  list.forEach((ops, i) => {
+    let part = [], size = 0;
+    const flush = () => { if (part.length) send(JSON.stringify({ t: 'pages', op: 'ops', rid, i, ops: part })); part = []; size = 0; };
+    for (const o of ops) {
+      const n = enc.encode(JSON.stringify(o)).length;
+      if (size + n > SPLIT) flush();
+      part.push(o); size += n;
+    }
+    flush();
+  });
+  send(JSON.stringify({ t: 'pages', op: 'save', rid, n: list.length }));
+  toast('Saving pages…', true);   // the done message replaces this
+  pagesSaving = { rid, kept, timer: setTimeout(() => { pagesSaving = null; toast('The Mac did not confirm the save'); }, 120000) };
+}
+
+function onPages(m) {
+  if (m.op !== 'done' || !pagesSaving || pagesSaving.rid !== m.rid) return;   // an answer belongs to the save it names
+  clearTimeout(pagesSaving.timer);
+  const kept = pagesSaving.kept;
+  pagesSaving = null;
+  if (!m.ok) { toast(m.why || 'Save failed'); return; }
+  pile.splice(0, kept);   // pages kept while it saved stay in the pile
+  pagesTx((st) => { st.clear(); pile.forEach((ops, n) => st.put({ n, ops })); }).catch(pileFailed);
+  bUI();
+  toast(`Saved ${m.n} page${m.n === 1 ? '' : 's'} to Desktop: ${m.name}`);
 }
 
 // ---------- Pencil -> ink ----------
@@ -1459,6 +1573,7 @@ function bUI() {
   undoBtn.disabled = !board.canUndo();
   redoBtn.disabled = !board.canRedo();
   body.classList.toggle('inked', board.items.length > 0);
+  pagesUI();
 }
 
 bar.addEventListener('click', (e) => {   // the palm rule above already swallowed any press made while the Pencil is down
@@ -1485,6 +1600,8 @@ bar.addEventListener('click', (e) => {   // the palm rule above already swallowe
     case 'bg': inkOp({ op: 'bg', bg: BGS[(BGS.indexOf(board.bg) + 1) % BGS.length] }); break;
     case 'copy': case 'save': exportBoard(b.dataset.b); break;
     case 'paste': pasteImage(); break;
+    case 'next': nextPage(); break;
+    case 'saveall': saveAll(); break;
   }
 });
 
@@ -1517,7 +1634,7 @@ try {
 
 const ANNOT_COLOR = '#ff453a', ANNOT_SIZE = 0.0065;   // one strong red, a medium width (a fraction of the window's width)
 const marksCv = $('marks'), marksCtx = marksCv.getContext('2d');
-const annotBtn = $('annot'), annotSaveBtn = $('annot-save'), annotClearBtn = $('annot-clear');
+const annotBtn = $('annot'), annotSaveBtn = $('annot-save'), annotClearBtn = $('annot-clear'), annotNextBtn = $('annot-next');
 const marks = core ? createBoard() : null;
 const marksView = core ? core.createInkView() : null;   // finished marks are kept drawn; a repaint adds only what is new
 let annotOn = false;
@@ -1539,8 +1656,8 @@ function annotUI() {
   annotBtn.hidden = !win;
   annotBtn.classList.toggle('on', annotOn);
   annotBtn.setAttribute('aria-pressed', String(annotOn));
-  annotSaveBtn.hidden = annotClearBtn.hidden = !(win && (annotOn || has));
-  annotSaveBtn.disabled = annotClearBtn.disabled = !annotReady;   // not while the Mac's marks are still on their way
+  annotSaveBtn.hidden = annotClearBtn.hidden = annotNextBtn.hidden = !(win && (annotOn || has));
+  annotSaveBtn.disabled = annotClearBtn.disabled = annotNextBtn.disabled = !annotReady;   // not while the Mac's marks are still on their way
   body.classList.toggle('annotating', annotOn && win);
   body.classList.toggle('marked', annotShown());   // the picture then moves with the marks, not gliding behind them
   hintUI();
@@ -1607,6 +1724,7 @@ function annotApply(o) {
 }
 
 function annotDown(e, x, y) {
+  if (annotSaving && annotSaving.next) return;   // Next page is saving these marks; nothing is added until they are cleared
   const first = [toTargetX(normX(x)), toTargetY(normY(y)), bPressure(e)];
   if (!Number.isFinite(first[0]) || !Number.isFinite(first[1]) || annotGen() === null) return;   // no point to draw: no mark, on either side
   if (!body.classList.contains('drawn')) body.classList.add('drawn');
@@ -1717,15 +1835,18 @@ annotClearBtn.addEventListener('click', () => {
   annotUI();
 });
 
-annotSaveBtn.addEventListener('click', () => {
+// Save; with `next`, a save that worked is followed by Clear and the marks slide off to the left (a failed save clears nothing).
+function annotSave(next) {
   if (!ready || !annotReady) { toast('Not connected to the Mac'); return; }
   if (annotSaving) return;   // one save at a time
   annotLift();
   const rid = ++annotRid;
   send(JSON.stringify({ t: 'annot', op: 'save', rid, gen: annotGen() }));
   toast('Saving…', true);   // the done message replaces this
-  annotSaving = { rid, timer: setTimeout(() => { annotSaving = null; toast('The Mac did not confirm the save'); }, 60000) };
-});
+  annotSaving = { rid, next, timer: setTimeout(() => { annotSaving = null; toast('The Mac did not confirm the save'); }, 60000) };
+}
+annotSaveBtn.addEventListener('click', () => annotSave(false));
+annotNextBtn.addEventListener('click', () => annotSave(true));
 
 // A stroke ended where the Mac's cap is: the page's copy is cut to the Mac's points.
 function annotCut(id, len) {
@@ -1748,8 +1869,17 @@ function onAnnot(m) {
   if (!marks) return;
   if (m.op === 'done') {   // an answer belongs to the save it names; a late one for an earlier save is not news
     if (!annotSaving || annotSaving.rid !== m.rid) return;
-    clearTimeout(annotSaving.timer); annotSaving = null;
+    clearTimeout(annotSaving.timer);
+    const next = annotSaving.next;
+    annotSaving = null;
     toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Annotation.png'}` : (m.why || 'Save failed'));
+    if (next && m.ok && annotReady && m.gen === annotGen()) {   // the same marks and the same window that were saved
+      slideOff(marksCv);
+      annotWipe();
+      annotReady = false;   // the Mac answers with its (now empty) marks
+      send(JSON.stringify({ t: 'annot', op: 'clear', gen: annotGen() }));
+      annotUI();
+    }
     return;
   }
   if (m.gen !== annotGen()) return;   // about a target choice this page is not showing

@@ -262,6 +262,11 @@ function createBoard() {
         undoStack.length = 0; redoStack.length = 0; gen++;
         if (!m.keepImages) pruneImages();   // (rebase keeps them: it puts the same ones straight back, then prunes)
         break;
+      case 'next':   // the next page: an empty board and a fresh history, the background stays
+        items.length = 0; byId.clear(); idSeq = 0;
+        undoStack.length = 0; redoStack.length = 0; gen++;
+        pruneImages();
+        break;
       case 'bg':
         if (BGS.includes(m.bg) && m.bg !== bg) { bg = m.bg; gen++; }
         break;
