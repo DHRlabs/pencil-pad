@@ -1,0 +1,112 @@
+<p align="center">
+  <img src="docs/hero.png" alt="The PencilPad page on an iPad, mid-stroke with Apple Pencil" width="900">
+</p>
+
+# <img src="docs/icon.png" alt="" width="44" align="top"> PencilPad
+
+**Your iPad and Apple Pencil, working as a drawing tablet for your Mac.**
+
+PencilPad turns an iPad and an Apple Pencil into a pen tablet for your Mac over your local network. There is nothing to install on the iPad. The Mac app serves a web page, you open it in Safari and add it to the Home Screen, and the Pencil starts driving the cursor.
+
+Everything runs on your own network. Nothing loads from the internet while you use it.
+
+## Supported iPads and Pencils
+
+PencilPad needs a real Apple Pencil. A generic or capacitive stylus looks like a finger to the iPad, and PencilPad ignores fingers so a resting palm never clicks, so it will not move the cursor.
+
+Any iPad that pairs with one of these four Pencils works. Pick the Pencil that matches your iPad:
+
+| Apple Pencil | Pressure | Works with |
+|---|---|---|
+| Apple Pencil Pro | Yes | iPad Pro (M4, M5), iPad Air (M2, M3, M4), iPad mini (A17 Pro, A20 Pro) |
+| Apple Pencil (2nd generation) | Yes | iPad Pro 11-inch (1st to 4th generation), iPad Pro 12.9-inch (3rd to 6th generation), iPad Air (4th and 5th generation), iPad mini (6th generation) |
+| Apple Pencil (1st generation) | Yes | iPad (6th to 10th generation), iPad (A16), iPad Air (3rd generation), iPad mini (5th generation), iPad Pro 9.7-inch, 10.5-inch, and 12.9-inch (1st and 2nd generation) |
+| Apple Pencil (USB-C) | No | Every iPad listed for the Pro and 2nd generation Pencils, plus iPad (10th generation) and iPad (A16) |
+
+- **Pressure matters.** With pressure, a light touch moves the cursor and a firmer press clicks (the Aim button), and pressure-aware Mac apps vary line weight. The Apple Pencil (USB-C) has no pressure, so every touch clicks and lines stay one weight. Everything else works.
+- **Lowest cost with full support:** iPad (A16) with the Apple Pencil (1st generation). The USB-C adapter it needs for that iPad comes in the Pencil's box.
+- **Lowest cost that works at all:** iPad (A16) with the Apple Pencil (USB-C), without pressure.
+- **Already have an iPad?** Check it against the table first. If it is listed, you only need the matching Pencil. Apple's refurbished store often has the iPad (10th generation), which works the same as the iPad (A16) here.
+- **Hover is a bonus.** On iPad Pro (M4, M5), iPad Pro 11-inch (4th generation), iPad Pro 12.9-inch (6th generation), iPad Air (M2 and later), and iPad mini (A17 Pro and later), the cursor follows the Pencil while it is just above the glass.
+
+Compatibility follows Apple's own list: [Apple Pencil compatibility](https://support.apple.com/en-us/108937). The Apple Pencil Pro needs iPadOS 17.5 or later, and the Apple Pencil (USB-C) needs iPadOS 17.1.1 or later.
+
+## Pencil in, cursor out
+
+- Only the Pencil moves the cursor. Palms and fingers never click.
+- Fingers press the buttons on the page. Tap Zoom, then pinch or drag to zoom into part of a screen.
+- Pressure and tilt are sent along with every point, so pressure-aware apps respond.
+- Pick a whole screen or a single Mac window as the target.
+
+## Mouse mode and Board mode
+
+- Mouse mode: the Pencil drives the Mac cursor on the screen or window you picked.
+- Board mode: the Pencil draws into a Board window on the Mac, and no mouse or key events are sent.
+- Switch modes from the iPad page.
+
+## The Board window
+
+<img src="docs/board.png" alt="The PencilPad Board window on a Mac" width="720">
+
+- A plain Mac window that shows only the drawing, so you can share it in a video call.
+- Pen, marker, and eraser, plus shapes (line, arrow, rectangle, ellipse), text labels, and sticky notes.
+- Paste an image from the Mac clipboard onto the board.
+- Copy the board to the clipboard as a PNG, or save it to the Desktop as a PNG.
+- Backgrounds: dark, white, grid, or dots. Undo and redo are on the iPad toolbar.
+
+## Show mode
+
+- Show streams the target Mac window or screen onto the iPad, so you can see what you are drawing on.
+- Tap Zoom and pinch into part of a screen, and the stream follows the part you zoomed to.
+- The page effects stop while it shows (and on the Board), and the Pencil keeps driving the Mac.
+
+## Features
+
+- Works over the local network only, with nothing loading from the internet.
+- No app to install on the iPad. It is a web page you add to the Home Screen.
+- A secure link with a token pairs the iPad. No input is accepted until the page proves that token.
+- Pencil only for the cursor, so a resting palm does nothing.
+- Mouse mode and Board mode, picked on the iPad.
+- Board window made for sharing in a video call.
+- Show mode projects a Mac window or screen onto the iPad.
+- Annotate: mark up a Mac window with the Pencil. The marks show on the Mac (and so on a projector or in a shared screen) and on the iPad, and one tap saves a PNG of the window with the marks to the Desktop.
+- Clear the marks with one tap and move on to the next page.
+- Undo, redo, and Escape buttons send those keys to the Mac.
+- Menu bar app with no Dock icon. It opens at login once it is installed in Applications.
+
+## Install
+
+Requirements: macOS 15 or later, the Xcode Command Line Tools, and a [supported iPad and Apple Pencil](#supported-ipads-and-pencils) on the same network.
+
+```sh
+git clone https://github.com/DHRlabs/pencil-pad.git
+cd pencil-pad
+bash scripts/build-app.sh --install
+```
+
+That builds the app, puts it in `/Applications/PencilPad.app`, and opens it. The script signs with your Apple Development certificate when you have one. Without one the build is signed ad hoc and macOS asks for Accessibility again after each rebuild.
+
+## Setup
+
+1. Allow **Accessibility** when PencilPad asks at launch, so it can control the cursor. Allow **Local Network** access if macOS asks.
+2. Click the pencil icon in the menu bar and choose **Copy iPad link**.
+3. Open that link in Safari on the iPad.
+4. Tap Share, then **Add to Home Screen**, and open PencilPad from the Home Screen.
+5. Allow **Screen Recording** for PencilPad if you want to use Show.
+6. Set the iPad's Auto-Lock to **Never** while you use it, so the page stays awake.
+
+## How it works
+
+The Mac app serves the iPad page over HTTP on port 8710 and takes Pencil input over a WebSocket on port 8711. The page URL includes a token, and the first frame on the socket has to prove that token or the Mac closes the connection. The page draws its effects on a plain 2D canvas, so nothing is fetched from the internet at runtime. One iPad is connected at a time. If the connection drops in the middle of a stroke, the Mac releases the mouse button.
+
+## Requirements and notes
+
+- macOS 15 or later.
+- Accessibility is needed for cursor control. Screen Recording is needed for Show.
+- The iPad and the Mac have to be on the same local network.
+- Pasted board images are stored on the Mac, not on the iPad.
+- The board is saved on the iPad, so reloading the page keeps your drawing.
+
+## License
+
+PencilPad is licensed under the [GNU General Public License v3.0](LICENSE).
