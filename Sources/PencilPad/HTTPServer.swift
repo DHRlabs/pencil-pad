@@ -37,6 +37,7 @@ final class HTTPServer {
         }
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
+        params.includePeerToPeer = true  // the native iPad app fetches pasted pictures over Apple's direct link too
         do {
             let listener = try NWListener(using: params, on: Self.port)
             listener.stateUpdateHandler = { state in
