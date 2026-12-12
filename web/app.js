@@ -37,7 +37,7 @@ const queue = { buf: new Float64Array(Q_CAP * Q_STRIDE), cap: Q_CAP, stride: Q_S
 const $ = (id) => document.getElementById(id);
 const body = document.body;
 const surface = $('surface'), bar = $('bar'), frame = $('area'), areaLabel = $('area-label');
-const targetsEl = $('targets'), statusText = $('status-text'), rclickBtn = $('rclick');
+const statusEl = $('status'), rclickBtn = $('rclick'), winChip = $('winchip'), screenNextBtn = $('screen-next');
 const styleBtn = $('style'), styleName = $('style-name'), fsBtn = $('fs'), insetsEl = $('insets');
 const aimBtn = $('aim'), aimName = $('aim-name'), winMenu = $('winmenu');
 const zoomBtn = $('zoom'), hudLevel = $('hud-level'), miniEl = $('minimap'), miniBox = miniEl.firstElementChild;
@@ -140,6 +140,7 @@ function fit() {
   placeMarks();
   placeProj();
   placeWinMenu();
+  placePops();
   if (editing) { layoutEditor(); keepEditorVisible(); }   // rotation or a toolbar wrap moved the board: the editor follows it
   queueRegion();
 }
@@ -328,7 +329,8 @@ addEventListener('pageshow', (e) => { if (e.persisted && !halted) { backoff = 50
 
 function setConn(state, text) {
   body.dataset.conn = state;
-  statusText.textContent = text;
+  statusEl.title = text;
+  statusEl.setAttribute('aria-label', text);
 }
 
 function connect() {
@@ -394,12 +396,10 @@ function onMessage(data) {
       annotReady = false; bumpRev();   // the Mac's marks are on their way; so is a picture, asked for again below
       screens = Array.isArray(m.screens) ? m.screens : [];
       setConn('live', 'Connected');
-      renderTargets();
       setTarget(m.target || screens.find((s) => s.main) || screens[0] || null);
       break;
     case 'screens':
       screens = Array.isArray(m.screens) ? m.screens : [];
-      renderTargets();
       markTarget();
       break;
     case 'target':
@@ -432,52 +432,21 @@ function shortName(s) {
   return /built-?in|color lcd/i.test(s.name || '') ? 'Laptop' : (s.name || 'Screen');
 }
 
-let winChip = null;   // the Window chip, rebuilt with the others
-
-function renderTargets() {
-  targetsEl.textContent = '';
-  winChip = null;
-  const seen = {};
-  const add = (label, id, title) => {
-    const n = (seen[label] = (seen[label] || 0) + 1);
-    const b = document.createElement('button');
-    b.type = 'button'; b.className = 'chip'; b.dataset.id = id; b.title = title;
-    const span = document.createElement('span');
-    span.textContent = n > 1 ? `${label} ${n}` : label;
-    b.append(span);
-    if (id === 'window') {
-      winChip = b;
-      b.setAttribute('aria-haspopup', 'menu');
-      const caret = document.createElement('i');
-      caret.className = 'caret';
-      b.append(caret);
-    }
-    targetsEl.append(b);
-  };
-  for (const s of screens) add(shortName(s), s.id, `${s.name} · ${s.w}×${s.h}`);
-  add('Window', 'window', "The Mac's front window");
-  markTarget();
-}
-
 function activeTargetId() {
   if (!target) return null;
   return screens.some((s) => s.id === target.id) ? target.id : 'window';
 }
 
 function markTarget() {
-  const id = activeTargetId();
-  for (const b of targetsEl.children) {
-    b.classList.toggle('active', b.dataset.id === id);
-    b.classList.remove('pending');
-  }
-  if (id !== 'window') closeWinMenu();
-  if (winChip) {
-    // A window target shows its app on the chip; a second tap on it chooses another window.
-    winChip.firstChild.textContent = id === 'window' && target.app ? target.app : 'Window';
-    winChip.title = id === 'window' ? `${target.name}. Tap to choose another window` : "The Mac's front window";
-    if (id === 'window') winChip.setAttribute('aria-expanded', String(!winMenu.hidden));
-    else winChip.removeAttribute('aria-expanded');
-  }
+  const id = activeTargetId(), isWin = id === 'window';
+  winChip.classList.toggle('active', isWin);
+  winChip.classList.remove('pending');
+  if (!isWin) closeWinMenu();
+  // A window target shows its app on the chip; a second tap on it chooses another window.
+  winChip.querySelector('span').textContent = isWin && target.app ? target.app : 'Window';
+  winChip.title = isWin ? `${target.name}. Tap to choose another window` : "The Mac's front window";
+  if (isWin) winChip.setAttribute('aria-expanded', String(!winMenu.hidden));
+  else winChip.removeAttribute('aria-expanded');
 }
 
 function targetLabel() {
@@ -505,13 +474,20 @@ function setTarget(t) {
   fit();
 }
 
-targetsEl.addEventListener('click', (e) => {
-  const b = e.target.closest('.chip');
-  if (!b || !ready) return;
-  if (b === winChip && activeTargetId() === 'window') { toggleWinMenu(); return; }   // second tap: which window?
+winChip.addEventListener('click', () => {
+  if (!ready) return;
+  if (activeTargetId() === 'window') { toggleWinMenu(); return; }   // second tap: which window?
   closeWinMenu();
-  send(`{"t":"target","id":${JSON.stringify(b.dataset.id)}}`);
-  if (!b.classList.contains('active')) b.classList.add('pending');
+  send('{"t":"target","id":"window"}');
+  winChip.classList.add('pending');
+});
+
+// Other screen: the next screen after the current one (the first, when a window is the target).
+screenNextBtn.addEventListener('click', () => {
+  if (!ready || !screens.length) return;
+  const at = screens.findIndex((x) => x.id === (target && target.id));
+  closeWinMenu();
+  send(`{"t":"target","id":${JSON.stringify(screens[(at + 1) % screens.length].id)}}`);
 });
 
 // ---------- Window picker ----------
@@ -579,13 +555,47 @@ winMenu.addEventListener('click', (e) => {
   closeWinMenu();
 });
 
-// An outside tap closes the list. A Pencil down on the drawing surface that only dismisses it is swallowed,
-// so closing the list never clicks on the Mac.
+// An outside tap closes the list and any open menu (More, Color, Size). A Pencil down on the drawing surface that only
+// dismisses one is swallowed, so closing a menu never clicks on the Mac or leaves a mark.
 document.addEventListener('pointerdown', (e) => {
-  if (winMenu.hidden || winMenu.contains(e.target) || (winChip && winChip.contains(e.target))) return;
-  closeWinMenu();
-  if (e.target === surface) { e.stopPropagation(); e.preventDefault(); }
+  const t = e.target;
+  const closeWin = !winMenu.hidden && !winMenu.contains(t) && !winChip.contains(t);
+  const closePop = popOpen !== '' && !pops[popOpen].contains(t) && !popBtns[popOpen].contains(t);
+  if (closeWin) closeWinMenu();
+  if (closePop) closePops();
+  if ((closeWin || closePop) && t === surface) { e.stopPropagation(); e.preventDefault(); }
 }, true);
+
+// ---------- Menus under the toolbar (More, Color, Size) ----------
+
+const pops = { more: $('more'), color: $('pop-color'), size: $('pop-size') };
+const popBtns = { more: $('more-btn'), color: $('color-chip'), size: $('size-chip') };
+let popOpen = '';
+
+function closePops() {
+  if (!popOpen) return;
+  pops[popOpen].hidden = true;
+  popBtns[popOpen].setAttribute('aria-expanded', 'false');
+  popOpen = '';
+}
+
+function openPop(name) {
+  closeWinMenu();
+  closePops();
+  popOpen = name;
+  pops[name].hidden = false;
+  popBtns[name].setAttribute('aria-expanded', 'true');
+  placePops();
+}
+
+// Under the toolbar, More's right edge on its button, the others' left edge on theirs, kept on screen.
+function placePops() {
+  if (!popOpen) return;
+  const el = pops[popOpen], btn = popBtns[popOpen].getBoundingClientRect();
+  el.style.top = Math.round(bar.getBoundingClientRect().bottom + 8) + 'px';
+  const w = el.offsetWidth, left = popOpen === 'more' ? btn.right - w : btn.left;
+  el.style.left = Math.round(Math.max(10, Math.min(left, innerWidth - w - 10))) + 'px';
+}
 
 // ---------- Zoom ----------
 
@@ -890,7 +900,7 @@ let pressDuringStroke = false;
 const palmSized = (e) => e.pointerType === 'touch' && Math.max(e.width, e.height) > PALM_PX;
 const touchPalm = (t) => 2 * Math.max(t.radiusX || 0, t.radiusY || 0) > PALM_PX;
 const palmTouch = (e) => e.touches.length > 1 || [...e.changedTouches].some(touchPalm);
-for (const el of [bar, winMenu, edBar]) {
+for (const el of [bar, winMenu, edBar, ...Object.values(pops)]) {
   el.addEventListener('pointerdown', (e) => {
     if (e.isPrimary) pressDuringStroke = false;   // a later finger of the same press keeps what the first one decided
     if (penId !== -1 || palmSized(e)) pressDuringStroke = true;
@@ -901,7 +911,7 @@ for (const el of [bar, winMenu, edBar]) {
   }, true);
 }
 
-for (const b of bar.querySelectorAll('[data-key]')) {
+for (const b of document.querySelectorAll('[data-key]')) {
   b.addEventListener('click', () => { if (ready) send(`{"t":"key","name":"${b.dataset.key}"}`); });
 }
 
@@ -932,8 +942,6 @@ styleBtn.addEventListener('click', () => {
   style = STYLES[(STYLES.indexOf(style) + 1) % STYLES.length];
   applyStyle();
 });
-
-$('clear').addEventListener('click', () => { if (fx && !body.classList.contains('quiet')) fx.clear(); });
 
 let aimMode = AIM_MODES.includes(store.get('aim')) ? store.get('aim') : 'soft';
 function aimTitle() {
@@ -972,13 +980,15 @@ const onFS = () => { body.classList.toggle('fs', !!fsElement()); fit(); };
 document.addEventListener('fullscreenchange', onFS);
 document.addEventListener('webkitfullscreenchange', onFS);
 
-$('tuck').addEventListener('click', () => {
-  closeWinMenu();
-  const t = bar.classList.toggle('tucked');
-  $('tuck').title = t ? 'Show toolbar' : 'Hide toolbar';
+// Hide toolbar (under More) leaves a status dot and a chevron; the chevron brings the toolbar back.
+function setTucked(t) {
+  closeWinMenu(); closePops();
+  bar.classList.toggle('tucked', t);
   store.set('tucked', t ? '1' : '');
   fit();
-});
+}
+$('tuck').addEventListener('click', () => setTucked(false));
+for (const b of document.querySelectorAll('[data-tuck]')) b.addEventListener('click', () => setTucked(true));
 if (store.get('tucked')) bar.classList.add('tucked');
 
 $('retry').addEventListener('click', () => location.reload());
@@ -1019,10 +1029,13 @@ const ink = $('ink'), inkCtx = ink.getContext('2d');
 const breopen = $('breopen'), toastEl = $('toast'), hintEl = $('hint');
 const hintTitle = hintEl.querySelector('strong'), hintText = hintEl.querySelector('span');
 const modeBtns = [...bar.querySelectorAll('[data-m]')];
-const toolBtns = [...bar.querySelectorAll('[data-b="pen"],[data-b="marker"],[data-b="eraser"],[data-b="shape"],[data-b="text"],[data-b="note"]')];
-const shapeBtn = bar.querySelector('[data-b="shape"]');
-const colorBtns = [...bar.querySelectorAll('[data-c]')], sizeBtns = [...bar.querySelectorAll('[data-s]')];
-const undoBtn = bar.querySelector('[data-b="undo"]'), redoBtn = bar.querySelector('[data-b="redo"]');
+const toolBtns = [...document.querySelectorAll('[data-b="pen"],[data-b="marker"],[data-b="eraser"],[data-b="shape"],[data-b="text"],[data-b="note"]')];
+const shapeBtn = document.querySelector('[data-b="shape"]');
+const colorBtns = [...document.querySelectorAll('[data-c]')], sizeBtns = [...document.querySelectorAll('[data-s]')];
+const undoBtn = document.querySelector('[data-b="undo"]'), redoBtn = document.querySelector('[data-b="redo"]');
+const colorChip = $('color-chip'), sizeChip = $('size-chip'), sizeName = $('size-name'), moreBtn = $('more-btn');
+const SIZE_NAMES = ['Small', 'Medium', 'Large'], SIZE_DOTS = [3, 4.6, 6.4];   // in the order of SIZES
+const HIDDEN_TOOLS = ['marker', 'shape', 'text', 'note'];   // the tools that live under More
 
 let mode = core && store.get('mode') === 'board' ? 'board' : 'mouse';
 if (!core) body.classList.add('noboard');
@@ -1537,7 +1550,7 @@ function setMode(m) {
   if (m === mode) return;
   closeEditor(true);
   mode = m;
-  closeWinMenu();
+  closeWinMenu(); closePops();
   armZoom(false);
   if (mode === 'board') { clearProj(); annotOff(); }   // fit() below tells the Mac to stop; the marks stay on the Mac
   store.set('mode', mode);
@@ -1564,22 +1577,30 @@ function bUI() {
   for (const b of toolBtns) b.classList.toggle('active', b.dataset.b === bTool);
   for (const b of colorBtns) b.classList.toggle('active', b.dataset.c === bColor);
   for (const b of sizeBtns) b.classList.toggle('active', +b.dataset.s === bSize);
-  if (shapeBtn.dataset.k !== bShape) {   // the Shape button shows the kind that is current
+  if (shapeBtn.dataset.k !== bShape) {   // the Shape item shows the kind that is current
     shapeBtn.dataset.k = bShape;
-    shapeBtn.innerHTML = `<svg viewBox="0 0 24 24">${SHAPE_ICONS[bShape]}</svg>`;
+    shapeBtn.querySelector('svg').innerHTML = SHAPE_ICONS[bShape];
+    shapeBtn.querySelector('span').textContent = `Shape: ${SHAPE_NAMES[bShape]}`;
     shapeBtn.setAttribute('aria-label', `Shape: ${SHAPE_NAMES[bShape]}`);
     shapeBtn.title = `Shape: ${SHAPE_NAMES[bShape]}. Drag to draw it, tap again to change kind`;
   }
+  const si = Math.max(0, SIZES.findIndex(([, v]) => v === bSize));
+  colorChip.style.setProperty('--c', bColor);
+  sizeName.textContent = SIZE_NAMES[si];
+  sizeChip.querySelector('circle').setAttribute('r', String(SIZE_DOTS[si]));
+  moreBtn.classList.toggle('active', mode === 'board' && HIDDEN_TOOLS.includes(bTool));   // the tool in use is one of More's
   undoBtn.disabled = !board.canUndo();
   redoBtn.disabled = !board.canRedo();
   body.classList.toggle('inked', board.items.length > 0);
   pagesUI();
 }
 
-bar.addEventListener('click', (e) => {   // the palm rule above already swallowed any press made while the Pencil is down
-  const b = e.target.closest('[data-m],[data-b],[data-c],[data-s]');
+function onToolbarClick(e) {   // the palm rule above already swallowed any press made while the Pencil is down
+  const b = e.target.closest('[data-m],[data-b],[data-c],[data-s],[data-pop]');
   if (!b) return;
   closeEditor(b.dataset.b !== 'undo' && b.dataset.b !== 'redo');   // a tap on the toolbar finishes the text being typed; Undo and Redo drop it
+  if (b.dataset.pop) { if (popOpen === b.dataset.pop) closePops(); else openPop(b.dataset.pop); return; }
+  closePops();
   if (b.dataset.m) { setMode(b.dataset.m); return; }
   if (b.dataset.c) { bColor = b.dataset.c; store.set('bcolor', bColor); bUI(); return; }
   if (b.dataset.s) { bSize = +b.dataset.s; store.set('bsize', String(bSize)); bUI(); return; }
@@ -1603,7 +1624,9 @@ bar.addEventListener('click', (e) => {   // the palm rule above already swallowe
     case 'next': nextPage(); break;
     case 'saveall': saveAll(); break;
   }
-});
+}
+for (const el of [bar, ...Object.values(pops)]) el.addEventListener('click', onToolbarClick);
+pops.more.addEventListener('click', (e) => { if (e.target.closest('.item')) closePops(); });
 
 breopen.addEventListener('click', () => { if (ready) requestOpen(); });
 
@@ -1634,7 +1657,7 @@ try {
 
 const ANNOT_COLOR = '#ff453a', ANNOT_SIZE = 0.0065;   // one strong red, a medium width (a fraction of the window's width)
 const marksCv = $('marks'), marksCtx = marksCv.getContext('2d');
-const annotBtn = $('annot'), annotSaveBtn = $('annot-save'), annotClearBtn = $('annot-clear'), annotNextBtn = $('annot-next');
+const annotBtn = $('annot'), annotSaveBtn = $('annot-save'), annotClearBtn = $('annot-clear'), annotNextBtn = $('annot-next'), annotTools = $('annot-tools');
 const marks = core ? createBoard() : null;
 const marksView = core ? core.createInkView() : null;   // finished marks are kept drawn; a repaint adds only what is new
 let annotOn = false;
@@ -1656,7 +1679,7 @@ function annotUI() {
   annotBtn.hidden = !win;
   annotBtn.classList.toggle('on', annotOn);
   annotBtn.setAttribute('aria-pressed', String(annotOn));
-  annotSaveBtn.hidden = annotClearBtn.hidden = annotNextBtn.hidden = !(win && (annotOn || has));
+  annotTools.hidden = !(win && (annotOn || has));
   annotSaveBtn.disabled = annotClearBtn.disabled = annotNextBtn.disabled = !annotReady;   // not while the Mac's marks are still on their way
   body.classList.toggle('annotating', annotOn && win);
   body.classList.toggle('marked', annotShown());   // the picture then moves with the marks, not gliding behind them
