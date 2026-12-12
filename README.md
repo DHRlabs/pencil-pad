@@ -80,7 +80,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 - Board window made for sharing in a video call.
 - Show mode projects a Mac window or screen onto the iPad.
 - Annotate: mark up a Mac window with the Pencil. The marks show on the Mac (and so on a projector or in a shared screen) and on the iPad, and one tap saves a PNG of the window with the marks to the Desktop.
-- Clear the marks with one tap and move on to the next page. Next page does it in one tap: it saves the PNG, then clears the marks with a slide to the left.
+- Clear the marks with one tap and move on to the next page. Next page saves the PNG, then clears the marks with a slide to the left. The iPad reports if the save worked but the Mac did not confirm the clear.
 - Next page in Board mode: keep every page you draw during a call, then save them all at once as PNGs and one PDF.
 - Undo, Redo, and Escape buttons send those keys to the Mac (Redo and Escape are under More).
 - Menu bar app with no Dock icon. It opens at login once it is installed in Applications.

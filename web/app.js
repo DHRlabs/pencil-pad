@@ -470,6 +470,7 @@ function setTarget(t) {
   if (kindChanged) { showOn = showPref(showKind(t)); if (!showOn) clearProj(); updateShowUI(); }   // a window starts showing by itself
   markTarget();
   if (newChoice && hadMarks) toast('Marks cleared: the target changed');
+  if (newChoice && annotClearing) finishAnnotClear(false);
   annotUI();
   fit();
 }
@@ -1222,6 +1223,7 @@ function macLost() {
   if (pagesSaving) { clearTimeout(pagesSaving.timer); pagesSaving = null; toast('Connection lost during the save'); }
   annotReady = false;   // nothing is drawn, cleared or saved until the next hello has matched the marks up
   if (annotSaving) { clearTimeout(annotSaving.timer); annotSaving = null; toast('Connection lost during the save'); }
+  if (annotClearing) finishAnnotClear(false);
   annotUI();
 }
 
@@ -1748,6 +1750,7 @@ let annotPending = [];     // points of the open stroke not yet sent
 let annotLast = null;      // the last point of the open stroke, [x, y, p]
 let marksRaf = 0;
 let annotSaving = null;    // { rid, timer } of the save the page is waiting on
+let annotClearing = null;  // Next page saved and is waiting for the Mac's clear sync
 let annotRid = 0;          // numbers saves, so a late answer can only be taken for the save it answers
 
 const annotGen = () => (target && typeof target.gen === 'number' ? target.gen : null);   // the target choice being shown
@@ -1939,7 +1942,7 @@ annotClearBtn.addEventListener('click', () => {
   annotUI();
 });
 
-// Save; with `next`, a save that worked is followed by Clear and the marks slide off to the left (a failed save clears nothing).
+// Save; Next page also waits for the Mac to confirm Clear.
 function annotSave(next) {
   if (!ready) { notConnected(); return; }
   if (!annotReady) { toast('Still matching the marks with the Mac. Try again in a moment'); return; }
@@ -1952,6 +1955,13 @@ function annotSave(next) {
 }
 annotSaveBtn.addEventListener('click', () => annotSave(false));
 annotNextBtn.addEventListener('click', () => annotSave(true));
+
+function finishAnnotClear(confirmed) {
+  const { saved, timer } = annotClearing;
+  clearTimeout(timer);
+  annotClearing = null;
+  toast(confirmed ? saved : `${saved}. The marks were not confirmed cleared`);
+}
 
 // A stroke ended where the Mac's cap is: the page's copy is cut to the Mac's points.
 function annotCut(id, len) {
@@ -1977,20 +1987,26 @@ function onAnnot(m) {
     clearTimeout(annotSaving.timer);
     const next = annotSaving.next;
     annotSaving = null;
-    const clears = next && m.ok && annotReady && m.gen === annotGen();   // the same marks and the same window that were saved
-    toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Annotation.png'}${next && !clears ? '. The marks were not cleared' : ''}` : (m.why || 'Save failed'));
-    if (clears) {
-      slideOff(marksCv);
-      annotWipe();
+    if (!m.ok) { toast(m.why || 'Save failed'); return; }
+    const saved = `Saved to Desktop: ${m.name || 'PencilPad Annotation.png'}`;
+    if (next && annotReady && m.gen === annotGen()) {
+      annotClearing = { saved, timer: setTimeout(() => {
+        finishAnnotClear(false);
+        ws?.close();
+      }, 8000) };
       annotReady = false;   // the Mac answers with its (now empty) marks
+      toast('Clearing marks…', true);
       send(JSON.stringify({ t: 'annot', op: 'clear', gen: annotGen() }));
       annotUI();
+    } else {
+      toast(next ? `${saved}. The marks were not cleared` : saved);
     }
     return;
   }
   if (m.gen !== annotGen()) return;   // about a target choice this page is not showing
   switch (m.op) {
     case 'reset':   // the Mac's marks follow, whole, ended by `synced`
+      if (annotClearing) slideOff(marksCv);
       annotWipe();
       annotReady = false;
       annotUI();
@@ -2009,6 +2025,7 @@ function onAnnot(m) {
       }
       annotReady = true;
       annotUI();
+      if (annotClearing) finishAnnotClear(m.n === 0);
       break;
     case 'drop':   // the Mac took no part in this stroke: it comes back out
       if (m.kind === 'dup') break;   // it already holds a stroke with this id, the one the page drew first: that one stays
