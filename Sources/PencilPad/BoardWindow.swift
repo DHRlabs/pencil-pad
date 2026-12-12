@@ -34,9 +34,12 @@ final class BoardWindow: NSObject {
 
     private var window: NSWindow?
     private var webView: WKWebView?
-    /// Ink and bg messages waiting to be applied. Drained one at a time so the page sees them in arrival order.
+    /// Ink and bg messages waiting to be applied. Drained in batches, in arrival order: one call into the page for everything that
+    /// arrived while the previous call ran.
     private var pending: [[String: Any]] = []
     private var draining = false
+    /// Most messages handed to the page in one call.
+    private static let batchLimit = 256
 
     // MARK: Window
 
@@ -123,10 +126,11 @@ final class BoardWindow: NSObject {
         draining = true
         defer { draining = false }
         while !pending.isEmpty, let webView {
-            let msg = pending.removeFirst()
+            let batch = Array(pending.prefix(Self.batchLimit))
+            pending.removeFirst(batch.count)
             do {
                 _ = try await webView.callAsyncJavaScript(
-                    "PencilBoard.apply(m)", arguments: ["m": msg], in: nil, contentWorld: .page)
+                    "PencilBoard.applyAll(list)", arguments: ["list": batch], in: nil, contentWorld: .page)
             } catch {
                 log.error("board: apply failed: \(Self.describe(error), privacy: .public)")
             }

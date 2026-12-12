@@ -60,13 +60,25 @@
     draw();
   }
 
+  // One ink or bg message, exactly as the Mac received it from the page.
+  function one(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.t === 'board' && msg.op !== 'bg') return;   // open, close, copy, save, state are not board content
+    if (msg.t === 'ink' && msg.op === 'next') slideOff();   // the page just drawn slides off to the left, then the board is empty
+    board.apply(msg);
+  }
+
   window.PencilBoard = {
-    // One ink or bg message, exactly as the Mac received it from the page.
     apply(msg) {
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.t === 'board' && msg.op !== 'bg') return;   // open, close, copy, save, state are not board content
-      if (msg.t === 'ink' && msg.op === 'next') slideOff();   // the page just drawn slides off to the left, then the board is empty
-      board.apply(msg);
+      one(msg);
+      schedule();
+    },
+    // Messages that arrived together, in order, in one call. One that fails does not stop the ones behind it.
+    applyAll(list) {
+      if (!Array.isArray(list)) return;
+      for (const msg of list) {
+        try { one(msg); } catch (e) { console.error('board: message failed', e); }
+      }
       schedule();
     },
     // The whole board as a PNG data URL at 3840x2160, for copy and save on the Mac. It waits until every

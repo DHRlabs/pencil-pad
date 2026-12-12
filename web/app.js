@@ -635,6 +635,8 @@ function loadRegion(t) {
 }
 
 // One region message per animation frame, and only when it changed.
+const ZOOM_SEND_MS = 100;   // while fingers zoom, the Mac hears the region (and Show's size) at most this often; the last one is sent when they lift
+let regionSentAt = 0, regionTimer = 0;
 function queueRegion() { if (!regionRaf) regionRaf = requestAnimationFrame(flushRegion); }
 function flushRegion() {
   regionRaf = 0;
@@ -643,8 +645,12 @@ function flushRegion() {
   const v = [region.x, region.y, region.w, region.h].map(r5), s = v.join(',');
   const saved = regionKey(target) + '=' + s;
   if (saved !== regionSaved && !zoomPtrs.size) { regionSaved = saved; store.set('region.' + regionKey(target), s); }   // once, when the fingers lift
+  if (zoomPtrs.size && ready && s !== regionSent) {
+    const wait = ZOOM_SEND_MS - (performance.now() - regionSentAt);
+    if (wait > 0) { if (!regionTimer) regionTimer = setTimeout(() => { regionTimer = 0; queueRegion(); }, wait); return; }
+  }
   if (ready && s !== regionSent) {
-    regionSent = s;
+    regionSent = s; regionSentAt = performance.now();
     bumpRev();   // the old picture may stay until a frame made for this part arrives; none made for the old part is drawn
     send(`{"t":"region","x":${v[0]},"y":${v[1]},"w":${v[2]},"h":${v[3]},"rev":${projRev}}`);
   }
@@ -1106,12 +1112,20 @@ const by = (clientY) => (clientY - area.y) / area.h * ink.height;
 
 // ---------- Board ops: apply locally, remember, send ----------
 
-let saveTimer = 0, saveFailed = false, saveDeferred = false;
-function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300); }
+// The snapshot is written once the drawing has been still for SAVE_QUIET_MS, or SAVE_MAX_MS after the first change that is not
+// saved yet if the drawing never rests. Drawing never waits on it; the page flushes it when it is hidden or leaves.
+const SAVE_QUIET_MS = 1500, SAVE_MAX_MS = 10000;
+let saveTimer = 0, saveFailed = false, saveDeferred = false, saveSince = 0;
+function saveSoon() {
+  const now = performance.now();
+  if (!saveSince) saveSince = now;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, Math.max(0, Math.min(SAVE_QUIET_MS, saveSince + SAVE_MAX_MS - now)));
+}
 function saveNow() {
   clearTimeout(saveTimer); saveTimer = 0;
   if (penId !== -1) { saveDeferred = true; return; }   // never stall a stroke; boardLift saves after the Pencil lifts
-  saveDeferred = false;
+  saveDeferred = false; saveSince = 0;
   try { localStorage.setItem('pencilpad.board', JSON.stringify(board.toOps())); }
   catch (_) { if (!saveFailed) { saveFailed = true; toast('Board is too big to keep on this iPad'); } }
 }

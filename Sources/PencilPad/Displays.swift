@@ -125,8 +125,6 @@ final class Targets {
     private let choices = LatestRequest()
     /// A follow read is out on the Accessibility queue; no second one goes until it is back.
     private var followInFlight = false
-    /// Waiting for the read that is out (or about to go): told once its answer has been applied.
-    private var followWaiters: [@MainActor () -> Void] = []
     /// Told when a window target's resize, or its disappearance, changed what the page shows.
     var onFollowChange: (@MainActor () -> Void)?
     /// Told after every target choice (see `generation`), even one that picked what was already the target.
@@ -365,24 +363,25 @@ final class Targets {
         return CGRect(dictionaryRepresentation: bounds as CFDictionary)
     }
 
-    /// A fresh read of the window target's frame, for the first touch after a quiet spell. `done` runs once its answer has
-    /// been applied, or at once if there is nothing to read (not a window, a button held, an app that is not answering).
-    func refreshFrame(_ done: @escaping @MainActor () -> Void) {
-        followWaiters.append(done)
-        if followInFlight { return }  // the read already out will call it
+    /// The first touch after a quiet spell: the window target's frame as the window server has it now (one lookup, no Accessibility
+    /// call, so a hung app cannot delay the touch) is applied before the touch is handled, so a window that moved while nothing was
+    /// reading it is hit where it is. The Accessibility read that goes out behind it settles anything the two disagree on.
+    func refreshFrame() {
+        guard current.id == "window", pen.held == nil else { return }
+        if let window = windowID, let rect = Self.serverFrame(of: window), rect.width >= 1, rect.height >= 1 {
+            let old = current.rect
+            let moved = abs(rect.minX - old.minX) >= 2 || abs(rect.minY - old.minY) >= 2
+            let resized = abs(rect.width - old.width) >= 2 || abs(rect.height - old.height) >= 2
+            if moved || resized {
+                current = Target(id: current.id, name: current.name, rect: rect, app: current.app)
+                if resized { onFollowChange?() }
+            }
+        }
         followWindow(force: true)
-        if !followInFlight { flushFollowWaiters() }
-    }
-
-    private func flushFollowWaiters() {
-        let waiting = followWaiters
-        followWaiters = []
-        for done in waiting { done() }
     }
 
     private func applyFollow(_ rect: CGRect?, _ error: AXError, appRunning: Bool, serial: Int) {
         followInFlight = false
-        defer { flushFollowWaiters() }
         // Another window by now, or a button is held: this answer is dropped and the next read will do.
         guard serial == windowSerial, current.id == "window", pen.held == nil else { return }
         if let rect, rect.width >= 1, rect.height >= 1 {

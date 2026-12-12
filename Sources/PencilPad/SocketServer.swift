@@ -13,8 +13,6 @@ final class Client {
     var lastFrame = ProcessInfo.processInfo.systemUptime
     /// The Board window's `pageLoads` when this connection was last asked to replay (-1: never).
     var boardReplayed = -1
-    /// Input messages waiting, in order, for a fresh window frame before the first touch after a quiet spell (nil: none waiting).
-    var held: [Data]?
     /// The target choice whose marks this connection was last sent whole (nil: none yet).
     var annotSynced: Int?
     /// Version of the page's wire protocol, from its hello: 2 tags what it asks to see (`rev`) and expects tagged frames; a page whose
@@ -103,7 +101,9 @@ final class SocketServer {
     }
 
     func start() {
-        let params = NWParameters.tcp
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true  // small input and ping frames go out at once
+        let params = NWParameters(tls: nil, tcp: tcp)
         params.allowLocalEndpointReuse = true
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
@@ -590,19 +590,9 @@ final class SocketServer {
         }
         guard c === active else { return }
 
-        // The first touch after a quiet spell waits for a fresh read of a window target's frame (a window may have moved
-        // while nothing was reading it), and input behind it waits in order. Pings and everything else go on as usual.
-        if c.held != nil, t != "ping" { c.held?.append(data); return }
-        if t == "down", !pencilActive, targets.current.id == "window" {
-            c.held = [data]
-            log.notice("follow: first touch after a quiet spell; reading the window's frame before it")
-            targets.refreshFrame { [weak self] in self?.releaseHeld(c) }
-            Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(150))  // never wait longer than this for a slow app
-                self?.releaseHeld(c)
-            }
-            return
-        }
+        // The first touch after a quiet spell: a window target's frame is looked up first (a window may have moved while nothing was
+        // reading it). The touch does not wait for the app.
+        if t == "down", !pencilActive, targets.current.id == "window" { targets.refreshFrame() }
 
         /// Wire numbers; anything missing or non-finite counts as absent.
         func num(_ key: String) -> Double? {
@@ -726,14 +716,6 @@ final class SocketServer {
             return nil
         }
         return UInt16(truncatingIfNeeded: rev)
-    }
-
-    /// The fresh frame is in (or the wait ran out): the touch that waited, and what came behind it, go through in order.
-    private func releaseHeld(_ c: Client) {
-        guard let held = c.held else { return }
-        c.held = nil
-        pencilActive = true
-        for data in held where !c.ended { handle(c, data) }
     }
 
     private func replyTarget(_ c: Client) {

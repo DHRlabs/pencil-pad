@@ -89,11 +89,11 @@ body.drawn #hint { opacity: 0; }
    are stopped while it shows. */
 #proj {
   position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none;
-  mix-blend-mode: screen; opacity: 0; border-radius: 4px;
+  opacity: 0; border-radius: 4px;
   transition: left .28s cubic-bezier(.2,.8,.2,1), top .28s cubic-bezier(.2,.8,.2,1),
               width .28s cubic-bezier(.2,.8,.2,1), height .28s cubic-bezier(.2,.8,.2,1), opacity .2s ease;
 }
-body.projecting #proj { opacity: 1; }
+body.projecting #proj { opacity: 1; mix-blend-mode: screen; }
 body.zooming #proj { transition: opacity .2s ease; }
 /* With marks up the picture does not glide to a new place on a rotation or a refit: the marks are redrawn there at once,
    so both land together. */
@@ -111,10 +111,9 @@ body.zooming #area { transition: none; }
   padding: 9px 16px; border-radius: 14px; white-space: nowrap;
   font-size: 13px; font-weight: 600; color: rgb(var(--accent));
   background: var(--glass); border: 1px solid rgb(var(--accent) / .4);
-  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
   opacity: 0; transition: opacity .2s ease;
 }
-body.zoomarmed:not(.zooming) #zoomhint { opacity: 1; }
+body.zoomarmed:not(.zooming) #zoomhint { opacity: 1; -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 /* The zoom level and where the region sits in the target, small, in the corner of the active area. */
 #zoomhud { position: absolute; right: 12px; bottom: 10px; display: none; align-items: center; gap: 8px; opacity: .85; }
 body.zoomed #zoomhud, body.projecting #zoomhud { display: flex; }
@@ -446,13 +445,12 @@ body.annotating .corner { border-color: #ff453a; filter: drop-shadow(0 0 7px #ff
   max-width: 80vw; padding: 10px 18px; border-radius: 14px;
   font-size: 13px; font-weight: 600; color: var(--text);
   background: var(--glass); border: 1px solid var(--line);
-  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
   box-shadow: 0 10px 34px rgb(0 0 0 / .45);
   opacity: 0; pointer-events: none;
   transition: opacity .25s ease, transform .25s ease;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-#toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+#toast.on { opacity: 1; transform: translateX(-50%) translateY(0); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 
 /* Text and sticky note editor: a real textarea over the board (Scribble and the keyboard both work), with Cancel and Done under it. */
 #editor { position: fixed; z-index: 14; }
