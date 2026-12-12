@@ -53,6 +53,7 @@ Compatibility follows Apple's own list: [Apple Pencil compatibility](https://sup
 - Paste an image from the Mac clipboard onto the board.
 - Copy the board to the clipboard as a PNG, or save it to the Desktop as a PNG.
 - Backgrounds: dark, white, grid, or dots. Undo and redo are on the iPad toolbar.
+- Next page: one tap keeps the page you drew, slides it off to the left, and gives you a fresh one to keep drawing on, on the iPad and in the Board window. Pages pile up on the iPad (a reload keeps them), and Save all writes every page to a new Desktop folder as `Page 01.png`, `Page 02.png`, and so on, plus one `Pages.pdf`.
 
 ## Show mode
 
@@ -70,7 +71,8 @@ Compatibility follows Apple's own list: [Apple Pencil compatibility](https://sup
 - Board window made for sharing in a video call.
 - Show mode projects a Mac window or screen onto the iPad.
 - Annotate: mark up a Mac window with the Pencil. The marks show on the Mac (and so on a projector or in a shared screen) and on the iPad, and one tap saves a PNG of the window with the marks to the Desktop.
-- Clear the marks with one tap and move on to the next page.
+- Clear the marks with one tap and move on to the next page. Next page does it in one tap: it saves the PNG, then clears the marks with a slide to the left.
+- Next page in Board mode: keep every page you draw during a call, then save them all at once as PNGs and one PDF.
 - Undo, redo, and Escape buttons send those keys to the Mac.
 - Menu bar app with no Dock icon. It opens at login once it is installed in Applications.
 

@@ -135,24 +135,35 @@ final class BoardWindow: NSObject {
 
     /// The whole board as PNG data, drawn by the page itself at 3840x2160. Nil at once if the page is not up.
     func png() async -> Data? {
-        guard loaded, let webView else { return nil }
+        guard loaded else { return nil }
         // Ink sent just before the export is still queued; the picture must include it.
         while draining || !pending.isEmpty {
             try? await Task.sleep(for: .milliseconds(5))
         }
+        return await render("return await PencilBoard.png()", arguments: [:])
+    }
+
+    /// One saved page (the ops that rebuild it) as PNG data, drawn by the page on a board of its own, so the live
+    /// board is not touched. Nil if the page is not up or cannot draw it.
+    func png(of ops: [[String: Any]]) async -> Data? {
+        guard loaded else { return nil }
+        return await render("return await PencilBoard.pngOf(ops)", arguments: ["ops": ops])
+    }
+
+    private func render(_ script: String, arguments: [String: Any]) async -> Data? {
+        guard let webView else { return nil }
         do {
-            let result = try await webView.callAsyncJavaScript(
-                "return await PencilBoard.png()", arguments: [:], in: nil, contentWorld: .page)
+            let result = try await webView.callAsyncJavaScript(script, arguments: arguments, in: nil, contentWorld: .page)
             let prefix = "data:image/png;base64,"
             guard let url = result as? String, url.hasPrefix(prefix),
                   let data = Data(base64Encoded: String(url.dropFirst(prefix.count)))
             else {
-                log.error("board: png() did not return a PNG data URL")
+                log.error("board: render did not return a PNG data URL")
                 return nil
             }
             return data
         } catch {
-            log.error("board: png() failed: \(Self.describe(error), privacy: .public)")
+            log.error("board: render failed: \(Self.describe(error), privacy: .public)")
             return nil
         }
     }

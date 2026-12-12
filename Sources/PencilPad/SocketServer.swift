@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import Network
 
 @MainActor
@@ -45,6 +46,8 @@ final class SocketServer {
     private var nextID = 1
     /// The Board window. Its replies (state, replay requests) go to the active client.
     private lazy var board = makeBoard()
+    /// A Save all in progress: the pages' ops as they arrive from the iPad, by page number (0 first).
+    private var pageSave: (client: Int, rid: Int, pages: [Int: [[String: Any]]])?
     /// Shows where the iPad is zoomed to.
     private lazy var outline = RegionOutline(targets: targets)
     /// Mouse mode's Annotate: the marks over the window target.
@@ -340,14 +343,19 @@ final class SocketServer {
         }
     }
 
+    /// "PencilPad <kind> <yyyy-MM-dd at HH.mm.ss>" in local time: what Desktop saves are named, before any extension.
+    nonisolated static func desktopStem(_ kind: String) -> String {
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "en_US_POSIX")  // the format is part of the name, not the locale
+        clock.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        return "PencilPad \(kind) \(clock.string(from: Date()))"
+    }
+
     /// Writes the PNG to the Desktop as "PencilPad <kind> <yyyy-MM-dd at HH.mm.ss>.png" in local time and
     /// returns the file name. A name that is taken (two saves in one second) gets " 2", " 3" before the
     /// extension; the write itself refuses to overwrite, so concurrent saves cannot collide.
     nonisolated static func saveToDesktop(_ data: Data, kind: String = "Board") throws -> String {
-        let clock = DateFormatter()
-        clock.locale = Locale(identifier: "en_US_POSIX")  // the format is part of the name, not the locale
-        clock.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        let stem = "PencilPad \(kind) \(clock.string(from: Date()))"
+        let stem = desktopStem(kind)
         let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
         var n = 1
         while true {
@@ -359,6 +367,102 @@ final class SocketServer {
                 n += 1
             }
         }
+    }
+
+    // MARK: Pages (Save all)
+
+    /// The iPad sends its kept pages and the current one as `begin`, `ops` (each page's ops in frames under 60 KB) and `save`.
+    /// Each page is drawn on a board of its own in the Board window's page, then the folder is written; the answer is `done`.
+    private func handlePages(_ c: Client, _ msg: [String: Any]) {
+        guard let rid = Self.integer(msg["rid"], in: 0...Int(Int32.max)) else { return }
+        func done(_ fields: [String: Any]) { send(c, ["t": "pages", "op": "done", "rid": rid].merging(fields) { $1 }) }
+        switch msg["op"] as? String {
+        case "begin":
+            pageSave = (c.id, rid, [:])
+        case "ops":
+            guard pageSave?.client == c.id, pageSave?.rid == rid,
+                  let i = Self.integer(msg["i"], in: 0...9999), let ops = msg["ops"] as? [[String: Any]] else { return }
+            pageSave?.pages[i, default: []].append(contentsOf: ops)
+        case "save":
+            guard let saving = pageSave, saving.client == c.id, saving.rid == rid else { return }
+            pageSave = nil
+            guard let n = Self.integer(msg["n"], in: 1...10000), (0..<n).allSatisfy({ saving.pages[$0]?.isEmpty == false }) else {
+                done(["ok": false, "why": "The pages did not all reach the Mac; nothing was saved"])
+                return
+            }
+            Task {
+                guard board.loaded else {
+                    done(["ok": false, "why": "The Board window is not ready; nothing was saved"])
+                    return
+                }
+                var pngs: [Data] = []
+                for i in 0..<n {
+                    guard let data = await board.png(of: saving.pages[i] ?? []) else {
+                        done(["ok": false, "why": "Page \(i + 1) could not be drawn; nothing was saved"])
+                        return
+                    }
+                    pngs.append(data)
+                }
+                do {
+                    let name = try await Task.detached { try Self.savePagesToDesktop(pngs) }.value
+                    log.notice("pages save: \(n) pages to \(name, privacy: .public)")
+                    done(["ok": true, "name": name, "n": n])
+                } catch {
+                    log.error("pages save failed: \(error.localizedDescription, privacy: .public)")
+                    done(["ok": false, "why": "Could not write to the Desktop (\(error.localizedDescription)); nothing was saved"])
+                }
+            }
+        default:
+            log.debug("client \(c.id): unknown pages op \(msg["op"] as? String ?? "", privacy: .public)")
+        }
+    }
+
+    /// Writes `Page 01.png`, `Page 02.png`, ... and `Pages.pdf` (one page each, in order) into a new Desktop folder named
+    /// "PencilPad Pages <yyyy-MM-dd at HH.mm.ss>" and returns its name. A failed write removes the folder.
+    nonisolated static func savePagesToDesktop(_ pngs: [Data]) throws -> String {
+        let stem = desktopStem("Pages")
+        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+        var n = 1
+        var name = stem
+        var folder = desktop.appendingPathComponent(name, isDirectory: true)
+        while true {
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                break
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                n += 1
+                name = "\(stem) \(n)"
+                folder = desktop.appendingPathComponent(name, isDirectory: true)
+            }
+        }
+        do {
+            let width = max(2, String(pngs.count).count)
+            for (i, data) in pngs.enumerated() {
+                let page = String(repeating: "0", count: width - String(i + 1).count) + String(i + 1)
+                try data.write(to: folder.appendingPathComponent("Page \(page).png"), options: .withoutOverwriting)
+            }
+            try pdf(of: pngs).write(to: folder.appendingPathComponent("Pages.pdf"), options: .withoutOverwriting)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+        return name
+    }
+
+    /// One 16:9 PDF page per PNG, in order.
+    nonisolated private static func pdf(of pngs: [Data]) throws -> Data {
+        struct Failure: LocalizedError { var errorDescription: String? { "the PDF could not be made" } }
+        let out = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        guard let consumer = CGDataConsumer(data: out), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { throw Failure() }
+        for data in pngs {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw Failure() }
+            context.beginPDFPage(nil)
+            context.draw(image, in: box)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return out as Data
     }
 
     // MARK: Connections
@@ -423,6 +527,7 @@ final class SocketServer {
             projection.hide()
             annotation.closeOpen()
         }
+        if pageSave?.client == c.id { pageSave = nil }
         log.notice("client \(c.id) closed: \(reason, privacy: .public)")
         let conn = c.conn
         conn.stateUpdateHandler = nil  // breaks the Client <-> handler cycle; the clients dictionary was the owner
@@ -594,6 +699,8 @@ final class SocketServer {
             forwardInk(msg)
         case "annot":
             handleAnnot(c, msg)
+        case "pages":
+            handlePages(c, msg)
         case "hello":
             break
         default:

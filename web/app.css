@@ -378,7 +378,8 @@ body[data-mode="board"].inked #hint, body[data-mode="board"].inked #area-label {
 body[data-mode="board"] #mouse-tools,
 body[data-mode="board"] #targets,
 body[data-mode="board"] #targets-sep { display: none; }
-body:not([data-mode="board"]) #board-tools { display: none; }
+body:not([data-mode="board"]) #board-tools,
+body:not([data-mode="board"]) #page-tools { display: none; }
 
 /* Mouse | Board switch: one pill, always in the same spot. */
 #bar .seg { display: flex; gap: 0; border-radius: 14px; flex: none; background: rgb(255 255 255 / .05); box-shadow: inset 0 0 0 1px var(--line); }
@@ -464,7 +465,7 @@ body.annotating .corner { border-color: #ff453a; filter: drop-shadow(0 0 7px #ff
 #ed-bar #ed-done { color: #071318; background: rgb(var(--accent)); box-shadow: 0 0 20px rgb(var(--accent) / .4); }
 #ed-bar button:active { transform: scale(.96); }
 
-/* Narrow screens. Labels go first, then the board tools tighten, then below about a 10 inch landscape they drop to a second row. */
+/* Narrow screens. Labels go first, then the board tools tighten, then below about 1600px (Next page and its buttons are in the bar too) the board tools drop to a second row. */
 @media (max-width: 1440px) {
   body[data-mode="board"] #status-text,
   body[data-mode="board"] #modes span { display: none; }
@@ -481,7 +482,7 @@ body.annotating .corner { border-color: #ff453a; filter: drop-shadow(0 0 7px #ff
   #bar .seg button { min-width: 40px; padding: 0 5px; }
   #modes + .sep { display: none; }
 }
-@media (max-width: 1169px) {
+@media (max-width: 1599px) {
   body[data-mode="board"] #bar {
     flex-wrap: wrap; justify-content: center; row-gap: 3px; box-sizing: border-box;
     width: calc(100vw - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));   /* a fixed box would shrink-wrap to half the screen */
@@ -490,6 +491,11 @@ body.annotating .corner { border-color: #ff453a; filter: drop-shadow(0 0 7px #ff
   body[data-mode="board"] #tuck { order: 1; }
   body[data-mode="board"] #modes + .sep { display: none; }
 }
+
+/* Next page: where the Pencil is in the pile, and the copy of the page that slides off to the left. */
+#pageno { padding: 0 8px; font-size: 13px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+#bar [data-b="next"], #bar #annot-next { color: rgb(var(--accent)); }
+.slide { position: fixed; z-index: 3; pointer-events: none; border-radius: 4px; box-shadow: 0 8px 30px rgb(0 0 0 / .45); }
 
 /* board-core.js did not load: Mouse mode only. */
 body.noboard #modes, body.noboard #modes + .sep { display: none; }
