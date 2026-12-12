@@ -73,12 +73,10 @@
       one(msg);
       schedule();
     },
-    // Messages that arrived together, in order, in one call. One that fails does not stop the ones behind it.
+    // Messages that arrived together, in order. A failure asks the Mac to reload and request a replay.
     applyAll(list) {
       if (!Array.isArray(list)) return;
-      for (const msg of list) {
-        try { one(msg); } catch (e) { console.error('board: message failed', e); }
-      }
+      for (const msg of list) one(msg);
       schedule();
     },
     // The whole board as a PNG data URL at 3840x2160, for copy and save on the Mac. It waits until every
@@ -94,7 +92,7 @@
     async pngOf(ops) {
       const own = createBoard();
       for (const o of Array.isArray(ops) ? ops : []) own.apply(o);
-      await own.imagesReady();
+      if (!await own.imagesReady()) return 'missing-picture';
       const off = document.createElement('canvas');
       off.width = 3840; off.height = 2160;
       render(own, off.getContext('2d'), 3840, 2160);

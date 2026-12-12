@@ -386,7 +386,8 @@ final class SocketServer {
         case "save":
             guard let saving = pageSave, saving.client == c.id, saving.rid == rid else { return }
             pageSave = nil
-            guard let n = Self.integer(msg["n"], in: 1...10000), (0..<n).allSatisfy({ saving.pages[$0]?.isEmpty == false }) else {
+            guard let n = Self.integer(msg["n"], in: 1...10000), saving.pages.count == n,
+                  (0..<n).allSatisfy({ saving.pages[$0]?.isEmpty == false }) else {
                 done(["ok": false, "why": "The pages did not all reach the Mac; nothing was saved"])
                 return
             }
@@ -401,11 +402,15 @@ final class SocketServer {
                 }
                 var pngs: [Data] = []
                 for i in 0..<n {
-                    guard let data = await board.png(of: saving.pages[i] ?? []) else {
+                    do {
+                        pngs.append(try await board.png(of: saving.pages[i] ?? []))
+                    } catch BoardWindow.RenderError.missingPicture {
+                        done(["ok": false, "why": "A pasted picture on page \(i + 1) could not be read; nothing was saved"])
+                        return
+                    } catch {
                         done(["ok": false, "why": "Page \(i + 1) could not be drawn; nothing was saved"])
                         return
                     }
-                    pngs.append(data)
                     guard stillAsked() else {
                         log.notice("pages save: client \(asker) is gone; nothing written")
                         return

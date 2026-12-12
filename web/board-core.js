@@ -60,7 +60,7 @@ function loadImage(cache, k) {   // cache: id -> { el, state: 'loading' | 'ready
   e = { el, state: 'loading', done: null };
   e.done = new Promise((resolve) => {
     const settle = (state) => { e.state = state; resolve(); };
-    el.onload = () => (el.decode ? el.decode() : Promise.resolve()).catch(() => {}).then(() => settle('ready'));
+    el.onload = () => (el.decode ? el.decode() : Promise.resolve()).then(() => settle('ready'), () => settle('failed'));
     el.onerror = () => settle('failed');
   });
   cache.set(k, e);
@@ -442,11 +442,12 @@ function createBoard() {
     nextId: () => idSeq,
     apply,
     toOps,
-    // Resolves once every image on the board has loaded or failed to; a missing file never blocks it.
+    // Wait for the current pictures to settle and report whether all of them loaded.
     async imagesReady() {
       for (;;) {
-        const waiting = items.filter((it) => it.kind === 'image').map((it) => loadImage(images, it.img)).filter((e) => e.state === 'loading');
-        if (!waiting.length) return;
+        const pictures = items.filter((it) => it.kind === 'image').map((it) => loadImage(images, it.img));
+        const waiting = pictures.filter((e) => e.state === 'loading');
+        if (!waiting.length) return pictures.every((e) => e.state === 'ready');
         await Promise.all(waiting.map((e) => e.done));
       }
     },
