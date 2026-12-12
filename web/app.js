@@ -1001,6 +1001,7 @@ $('retry').addEventListener('click', () => location.reload());
 $('takeover').addEventListener('click', () => {
   $('replaced').hidden = true;
   halted = ''; backoff = 500;
+  if (board) loadPile();
   connect();   // the newest page wins, so this takes the Mac back
 });
 
@@ -1134,8 +1135,10 @@ function sendOp(o) {
   send(JSON.stringify(o.op === 'bg' ? { t: 'board', op: 'bg', bg: o.bg } : { t: 'ink', ...o }));
 }
 
-// One board change, everywhere at once: the model here, the snapshot, the Mac.
+// Local edits change this revision. Replaying the same items does not.
+let inkRevision = 0;
 function inkOp(o) {
+  inkRevision++;
   board.apply(o);
   if (ready) sendOp(o);
   if (o.op !== 'pts' && o.op !== 'begin' && o.op !== 'next') saveSoon();   // an open stroke is saved when it ends; Next page saves once its page is kept
@@ -1243,16 +1246,10 @@ function placeImage(m) {
 
 // ---------- Pages ----------
 
-// Next page keeps the page on the board in a pile and starts an empty one on both boards. The pile lives in memory and is
-// mirrored in IndexedDB, one record per page (a dense page is far past what localStorage holds). The board snapshot is only
-// emptied after the page is stored, so a reload never loses one (at worst it shows a page twice). A failed write is told.
-// Save all sends the pile and the current page to the Mac, which writes them to a new folder on the Desktop.
+// IndexedDB owns the kept pages across tabs. The board snapshot is emptied only after a keep commits.
 
 const SPLIT = 40000;         // most bytes of ops in one `pages` frame (the limit is 60 KB)
-const pile = [];             // each kept page: the ops that rebuild it (board.toOps())
-// 'loading', then 'ready' once the stored pages have been read, or 'unreadable' when they could not be. Nothing is written to the
-// store (and nothing deleted from it) until it is 'ready', so a read that failed can never cost a stored page.
-let pileState = 'loading', pileBusy = false;   // pileBusy: a page is being written or the store rewritten; the Pencil and Next page wait
+let keptCount = 0, pileBusy = false;
 let pagesSaving = null, pagesRid = 0, pagesDb = null;
 const pagenoEl = $('pageno'), saveAllBtn = bar.querySelector('[data-b="saveall"]');
 
@@ -1274,26 +1271,19 @@ function pagesDB() {
   return pagesDb;
 }
 
-// One transaction on the pile's store; resolves with fn's request result once it has committed.
-function pagesTx(fn) {
+// Resolve with the request result only after the transaction commits.
+function pagesTx(fn, write = false) {
   return pagesDB().then((d) => new Promise((resolve, reject) => {
-    const t = d.transaction('pages', 'readwrite'), out = fn(t.objectStore('pages'));
-    t.oncomplete = () => resolve(out && out.result);
+    const t = d.transaction('pages', write ? 'readwrite' : 'readonly');
     t.onerror = t.onabort = () => reject(t.error);
+    const out = fn(t.objectStore('pages'));
+    t.oncomplete = () => resolve(out.result);
   }));
 }
 
-// Reads the stored pages into the pile.
-function loadPile() {
-  pileState = 'loading';
-  return pagesTx((st) => st.getAll())
-    .then((rows) => {
-      pile.length = 0;
-      pile.push(...rows.sort((a, b) => a.n - b.n).map((r) => r.ops).filter(Array.isArray));
-      pileState = 'ready';
-    })
-    .catch(() => { pileState = 'unreadable'; toast('Your kept pages could not be read. Next page waits until they can'); })
-    .finally(bUI);
+async function loadPile() {
+  try { keptCount = await pagesTx((st) => st.count()); bUI(); }
+  catch (_) { toast('Your kept pages could not be read. Next page waits until they can'); }
 }
 
 if (board) loadPile();
@@ -1314,31 +1304,45 @@ function slideOff(src) {
 
 async function nextPage() {
   if (pileBusy) return;
-  if (pileState === 'loading') { toast('Loading your pages…'); return; }
-  if (pileState === 'unreadable') { await loadPile(); if (pileState !== 'ready') return; }   // read them again; the page stays on the board until they are read
   if (!board.items.length) { toast('This page is empty'); return; }
   boardLift();   // an open stroke or shape ends on this page
   drawInk();
-  const ops = board.toOps(), n = pile.length, count = board.items.length, last = board.items[count - 1];
+  const ops = board.toOps(), revision = inkRevision;
   pileBusy = true;
-  try { await pagesTx((st) => st.put({ n, ops })); }
-  catch (_) {
-    pileBusy = false;
+  try {
+    const keys = await pagesTx((st) => {
+      const all = st.getAllKeys();
+      all.onsuccess = () => {
+        // Array keys sort after the older numeric keys. The suffix keeps an earlier Save all from
+        // deleting a new page that gets the same position after the pile empties.
+        const last = all.result[all.result.length - 1] ?? -1;
+        const order = Array.isArray(last) ? last[0] : last;
+        const suffix = crypto.getRandomValues(new Uint32Array(4)).join('-');
+        st.add({ n: [order + 1, suffix], ops });
+      };
+      return all;
+    }, true);
+    keptCount = keys.length + 1;
+  } catch (_) {
     toast('This page could not be kept on this iPad, so it stays on the board');
     return;
+  } finally {
+    pileBusy = false;
   }
-  pileBusy = false;
-  if (board.items.length !== count || board.items[count - 1] !== last) { toast('The page changed while it was being kept. Tap Next page again'); return; }
-  pile.push(ops);
+  if (inkRevision !== revision) {
+    bUI();
+    toast('A copy was kept. The changed page is still on the board');
+    return;
+  }
   slideOff(ink);
   inkOp({ op: 'next' });   // the Mac window slides its copy off and empties too
   saveNow();   // the board snapshot forgets the page only now that it is stored
 }
 
 function pagesUI() {
-  pagenoEl.textContent = `Page ${pile.length + 1}`;
-  saveAllBtn.hidden = !pile.length;
-  saveAllBtn.querySelector('span').textContent = `Save all (${pile.length + (board.items.length ? 1 : 0)})`;
+  pagenoEl.textContent = `Page ${keptCount + 1}`;
+  saveAllBtn.hidden = !keptCount;
+  saveAllBtn.querySelector('span').textContent = `Save all (${keptCount + (board.items.length ? 1 : 0)})`;
 }
 
 function saveAll() {
@@ -1346,11 +1350,22 @@ function saveAll() {
   exportBoard('pages');
 }
 
-function sendPages() {
-  const list = pile.slice(), kept = list.length;
+async function sendPages() {
+  const rid = ++pagesRid, saving = { rid, keys: [], timer: 0 };
+  pagesSaving = saving;
+  let rows;
+  try { rows = (await pagesTx((st) => st.getAll())).filter((row) => Array.isArray(row.ops)); }
+  catch (_) {
+    if (pagesSaving === saving) { pagesSaving = null; toast('Your kept pages could not be read. Nothing was saved'); }
+    return;
+  }
+  if (pagesSaving !== saving) return;   // the connection changed while the pile was being read
+  keptCount = rows.length; bUI();
+  const list = rows.map((row) => row.ops);
   if (board.items.length) list.push(board.toOps());
-  if (!list.length) { toast('No pages to save'); return; }
-  const rid = ++pagesRid, enc = new TextEncoder();
+  if (!list.length) { pagesSaving = null; toast('No pages to save'); return; }
+  saving.keys = rows.map((row) => row.n);
+  const enc = new TextEncoder();
   send(JSON.stringify({ t: 'pages', op: 'begin', rid }));
   list.forEach((ops, i) => {
     let part = [], size = 0;
@@ -1364,28 +1379,26 @@ function sendPages() {
   });
   send(JSON.stringify({ t: 'pages', op: 'save', rid, n: list.length }));
   toast('Saving pages…', true);   // the done message replaces this
-  pagesSaving = { rid, kept, timer: setTimeout(() => { pagesSaving = null; toast('The Mac did not confirm the save'); }, 120000) };
+  saving.timer = setTimeout(() => { pagesSaving = null; toast('The Mac did not confirm the save'); }, 120000);
 }
 
 async function onPages(m) {
   if (m.op !== 'done' || !pagesSaving || pagesSaving.rid !== m.rid) return;   // an answer belongs to the save it names
   clearTimeout(pagesSaving.timer);
-  const kept = pagesSaving.kept;
+  const keys = pagesSaving.keys;
   pagesSaving = null;
   if (!m.ok) { toast(m.why || 'Save failed'); return; }
   const saved = `Saved ${m.n} page${m.n === 1 ? '' : 's'} to Desktop: ${m.name}`;
-  if (kept && pileState === 'ready') {   // the saved pages leave the store and the pile together; pages kept while it saved stay
-    const rest = pile.slice(kept);
-    pileBusy = true;
+  if (keys.length) {
     try {
-      await pagesTx((st) => { st.clear(); rest.forEach((ops, n) => st.put({ n, ops })); });
-      pile.splice(0, kept);
+      keptCount = await pagesTx((st) => {
+        for (const key of keys) st.delete(key);
+        return st.count();
+      }, true);
     } catch (_) {
-      pileBusy = false; bUI();
       toast(`${saved}. This iPad could not clear them from its list, so they are still kept here`);
       return;
     }
-    pileBusy = false;
   }
   bUI();
   toast(saved);
@@ -1665,7 +1678,8 @@ function bUI() {
 function onToolbarClick(e) {   // the palm rule above already swallowed any press made while the Pencil is down
   const b = e.target.closest('[data-m],[data-b],[data-c],[data-s],[data-pop]');
   if (!b) return;
-  closeEditor(b.dataset.b !== 'undo' && b.dataset.b !== 'redo');   // a tap on the toolbar finishes the text being typed; Undo and Redo drop it
+  // More leaves the draft open so Redo can still discard it and restore the undone item.
+  if (b.dataset.pop !== 'more') closeEditor(b.dataset.b !== 'undo' && b.dataset.b !== 'redo');
   if (b.dataset.pop) { if (popOpen === b.dataset.pop) closePops(); else openPop(b.dataset.pop); return; }
   closePops();
   if (b.dataset.m) { setMode(b.dataset.m); return; }
