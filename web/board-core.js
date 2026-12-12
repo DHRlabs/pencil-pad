@@ -509,15 +509,16 @@ function inkOn(color, bg) {
 
 // Pen width at every point: a causal smoothing of the pressure curve, so the width never jumps and
 // an earlier part of a growing stroke never changes when later points arrive.
-function penWidths(pts, base) {
-  const out = new Array(pts.length);
-  let w = 0;
-  for (let i = 0; i < pts.length; i++) {
+function penWidths(pts, base, state = { values: [], pressureWidth: 0 }) {
+  const out = state.values;
+  let w = state.pressureWidth;
+  for (let i = out.length; i < pts.length; i++) {
     const p = pts[i][2] > 0 ? pts[i][2] : 0.5;
     const target = base * (0.22 + 0.78 * Math.pow(p, 0.6));
     w = i ? w + 0.35 * (target - w) : target;
     out[i] = Math.max(0.8, w);
   }
+  state.pressureWidth = w;
   return out;
 }
 
@@ -557,10 +558,9 @@ function drawStroke(ctx, w, h, s, bg) {
 // midpoint, piece i (1 to n - 2) curves through point i between the midpoints around it, the last piece tails to the last point.
 // Pieces 0 to n - 2 never change once the points up to n - 1 exist; only the tail does when a point arrives. A stroke of one
 // point is a dot and one of two points is a single line. Draws pieces `from` to `to`.
-function drawPen(ctx, w, h, s, bg, from, to) {
+function drawPen(ctx, w, h, s, bg, from, to, sw = penWidths(s.pts, Math.max(1, s.size * w))) {
   const pts = s.pts, n = pts.length;
   const color = inkOn(s.color, bg);
-  const base = Math.max(1, s.size * w);
   const X = (i) => pts[i][0] * w, Y = (i) => pts[i][1] * h;
   const mx = (i) => (X(i) + X(i + 1)) / 2, my = (i) => (Y(i) + Y(i + 1)) / 2;   // midpoint of i, i+1
   ctx.save();
@@ -568,7 +568,6 @@ function drawPen(ctx, w, h, s, bg, from, to) {
   ctx.fillStyle = color;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  const sw = penWidths(pts, base);
   if (n === 1) {
     ctx.beginPath();
     ctx.arc(X(0), Y(0), sw[0] / 2, 0, TAU);
@@ -825,11 +824,12 @@ function createView() {
     if (!live || live.item !== it || live.w !== w || live.h !== h || live.bg !== b || live.drawn > n - 1) {
       if (!liveCv) liveCv = document.createElement('canvas');
       liveCv.width = w; liveCv.height = h;   // sizing clears it
-      live = { item: it, ctx: liveCv.getContext('2d'), w, h, bg: b, drawn: 0 };
+      live = { item: it, ctx: liveCv.getContext('2d'), w, h, bg: b, drawn: 0, widths: { values: [], pressureWidth: 0 } };
     }
-    if (live.drawn < n - 1) { drawPen(live.ctx, w, h, it, b, live.drawn, n - 2); live.drawn = n - 1; }
+    const sw = penWidths(it.pts, Math.max(1, it.size * w), live.widths);
+    if (live.drawn < n - 1) { drawPen(live.ctx, w, h, it, b, live.drawn, n - 2, sw); live.drawn = n - 1; }
     ctx.drawImage(liveCv, 0, 0);
-    drawPen(ctx, w, h, it, b, n - 1, n - 1);
+    drawPen(ctx, w, h, it, b, n - 1, n - 1, sw);
   }
 
   return {
