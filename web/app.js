@@ -192,7 +192,7 @@ function flushAim() {
 
 function onDown(e) {
   // fingers zooming: the Pencil does nothing to the Mac; while text is being typed the Pencil does not draw
-  if (e.pointerType !== 'pen' || penId !== -1 || zoomPtrs.size || editing) return;
+  if (e.pointerType !== 'pen' || penId !== -1 || zoomPtrs.size || editing || pileBusy) return;
   const x = e.clientX, y = e.clientY;
   if (!inArea(x, y)) return;
   penId = e.pointerId; hoverStart = 0; hoverCount = 0;
@@ -1168,11 +1168,23 @@ function requestOpen() {
 let pendingExport = null, pendingSave = 0;
 const exportReady = () => ready && stateOnConn && boardOpen === true && replayAnswered;
 
+const EXPORT_NAMES = { copy: 'Copy', save: 'Save', pages: 'Save all' };
+
+// Why a button that needs the Mac cannot go yet, in words that are true of the socket right now.
+function notConnected() {
+  const c = body.dataset.conn;
+  toast(c === 'connecting' ? 'Still connecting to the Mac. Try again in a moment'
+    : c === 'retry' ? 'Not connected to the Mac. Reconnecting…' : 'Not connected to the Mac');
+}
+
 function exportBoard(what) {
-  if (!ready) { toast('Not connected to the Mac'); return; }
+  if (!ready) { notConnected(); return; }
   if (what === 'save' && pendingSave) return;   // one save at a time
   if (exportReady()) { sendExport(what); return; }
-  clearTimeout(pendingExport && pendingExport.timer);
+  if (pendingExport) {   // the board is still opening for an earlier tap: that one stays
+    if (pendingExport.what !== what) toast(`Still opening the board for ${EXPORT_NAMES[pendingExport.what]}. Tap ${EXPORT_NAMES[what]} again in a moment`);
+    return;
+  }
   pendingExport = { what, timer: setTimeout(() => { pendingExport = null; toast('The Board window did not open on the Mac'); }, 8000) };
   toast('Opening board…');
   requestOpen();
@@ -1202,7 +1214,7 @@ function macLost() {
   clearProj();
   stateOnConn = false; replayAnswered = false; boardOpen = null;
   syncClosed();
-  if (pendingExport) { clearTimeout(pendingExport.timer); pendingExport = null; }
+  if (pendingExport) { clearTimeout(pendingExport.timer); toast(`Connection lost before ${EXPORT_NAMES[pendingExport.what]} could start`); pendingExport = null; }
   if (pendingSave) { clearTimeout(pendingSave); pendingSave = 0; toast('Connection lost during the save'); }
   if (pagesSaving) { clearTimeout(pagesSaving.timer); pagesSaving = null; toast('Connection lost during the save'); }
   annotReady = false;   // nothing is drawn, cleared or saved until the next hello has matched the marks up
@@ -1214,7 +1226,7 @@ function macLost() {
 // then places it on the board like any other op. A tap while the Pencil is down never gets here (the
 // palm rule on the toolbar swallows it).
 function pasteImage() {
-  if (!ready) { toast('Not connected to the Mac'); return; }
+  if (!ready) { notConnected(); return; }
   send('{"t":"board","op":"paste"}');
 }
 
@@ -1238,16 +1250,28 @@ function placeImage(m) {
 
 const SPLIT = 40000;         // most bytes of ops in one `pages` frame (the limit is 60 KB)
 const pile = [];             // each kept page: the ops that rebuild it (board.toOps())
-let pileLoaded = false, pagesSaving = null, pagesRid = 0, pagesDb = null;
+// 'loading', then 'ready' once the stored pages have been read, or 'unreadable' when they could not be. Nothing is written to the
+// store (and nothing deleted from it) until it is 'ready', so a read that failed can never cost a stored page.
+let pileState = 'loading', pileBusy = false;   // pileBusy: a page is being written or the store rewritten; the Pencil and Next page wait
+let pagesSaving = null, pagesRid = 0, pagesDb = null;
 const pagenoEl = $('pageno'), saveAllBtn = bar.querySelector('[data-b="saveall"]');
 
+// The open database. A failed open is forgotten, so the next call tries again.
 function pagesDB() {
-  return pagesDb || (pagesDb = new Promise((resolve, reject) => {
-    const r = indexedDB.open('pencilpad', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('pages', { keyPath: 'n' });
-    r.onsuccess = () => resolve(r.result);
-    r.onerror = r.onblocked = () => reject(r.error || new Error('blocked'));
-  }));
+  if (!pagesDb) {
+    pagesDb = new Promise((resolve, reject) => {
+      const r = indexedDB.open('pencilpad', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('pages', { keyPath: 'n' });
+      r.onsuccess = () => {
+        const d = r.result;
+        d.onclose = () => { pagesDb = null; };
+        d.onversionchange = () => { d.close(); pagesDb = null; };
+        resolve(d);
+      };
+      r.onerror = r.onblocked = () => reject(r.error || new Error('blocked'));
+    }).catch((e) => { pagesDb = null; throw e; });
+  }
+  return pagesDb;
 }
 
 // One transaction on the pile's store; resolves with fn's request result once it has committed.
@@ -1259,14 +1283,20 @@ function pagesTx(fn) {
   }));
 }
 
-const pileFailed = () => toast('Pages could not be kept on this iPad. Save all soon so none are lost');
-
-if (board) {
-  pagesTx((st) => st.getAll())
-    .then((rows) => { pile.push(...rows.sort((a, b) => a.n - b.n).map((r) => r.ops).filter(Array.isArray)); })
-    .catch(pileFailed)
-    .finally(() => { pileLoaded = true; bUI(); });
+// Reads the stored pages into the pile.
+function loadPile() {
+  pileState = 'loading';
+  return pagesTx((st) => st.getAll())
+    .then((rows) => {
+      pile.length = 0;
+      pile.push(...rows.sort((a, b) => a.n - b.n).map((r) => r.ops).filter(Array.isArray));
+      pileState = 'ready';
+    })
+    .catch(() => { pileState = 'unreadable'; toast('Your kept pages could not be read. Next page waits until they can'); })
+    .finally(bUI);
 }
+
+if (board) loadPile();
 
 // A copy of what `src` shows slides off to the left over whatever is underneath.
 function slideOff(src) {
@@ -1282,16 +1312,27 @@ function slideOff(src) {
   go.onfinish = go.oncancel = () => c.remove();
 }
 
-function nextPage() {
-  if (!pileLoaded) { toast('Loading your pages…'); return; }
+async function nextPage() {
+  if (pileBusy) return;
+  if (pileState === 'loading') { toast('Loading your pages…'); return; }
+  if (pileState === 'unreadable') { await loadPile(); if (pileState !== 'ready') return; }   // read them again; the page stays on the board until they are read
   if (!board.items.length) { toast('This page is empty'); return; }
   boardLift();   // an open stroke or shape ends on this page
   drawInk();
-  const ops = board.toOps(), n = pile.length;
+  const ops = board.toOps(), n = pile.length, count = board.items.length, last = board.items[count - 1];
+  pileBusy = true;
+  try { await pagesTx((st) => st.put({ n, ops })); }
+  catch (_) {
+    pileBusy = false;
+    toast('This page could not be kept on this iPad, so it stays on the board');
+    return;
+  }
+  pileBusy = false;
+  if (board.items.length !== count || board.items[count - 1] !== last) { toast('The page changed while it was being kept. Tap Next page again'); return; }
   pile.push(ops);
-  pagesTx((st) => st.put({ n, ops })).catch(pileFailed).finally(saveNow);
   slideOff(ink);
   inkOp({ op: 'next' });   // the Mac window slides its copy off and empties too
+  saveNow();   // the board snapshot forgets the page only now that it is stored
 }
 
 function pagesUI() {
@@ -1326,16 +1367,28 @@ function sendPages() {
   pagesSaving = { rid, kept, timer: setTimeout(() => { pagesSaving = null; toast('The Mac did not confirm the save'); }, 120000) };
 }
 
-function onPages(m) {
+async function onPages(m) {
   if (m.op !== 'done' || !pagesSaving || pagesSaving.rid !== m.rid) return;   // an answer belongs to the save it names
   clearTimeout(pagesSaving.timer);
   const kept = pagesSaving.kept;
   pagesSaving = null;
   if (!m.ok) { toast(m.why || 'Save failed'); return; }
-  pile.splice(0, kept);   // pages kept while it saved stay in the pile
-  pagesTx((st) => { st.clear(); pile.forEach((ops, n) => st.put({ n, ops })); }).catch(pileFailed);
+  const saved = `Saved ${m.n} page${m.n === 1 ? '' : 's'} to Desktop: ${m.name}`;
+  if (kept && pileState === 'ready') {   // the saved pages leave the store and the pile together; pages kept while it saved stay
+    const rest = pile.slice(kept);
+    pileBusy = true;
+    try {
+      await pagesTx((st) => { st.clear(); rest.forEach((ops, n) => st.put({ n, ops })); });
+      pile.splice(0, kept);
+    } catch (_) {
+      pileBusy = false; bUI();
+      toast(`${saved}. This iPad could not clear them from its list, so they are still kept here`);
+      return;
+    }
+    pileBusy = false;
+  }
   bUI();
-  toast(`Saved ${m.n} page${m.n === 1 ? '' : 's'} to Desktop: ${m.name}`);
+  toast(saved);
 }
 
 // ---------- Pencil -> ink ----------
@@ -1874,7 +1927,8 @@ annotClearBtn.addEventListener('click', () => {
 
 // Save; with `next`, a save that worked is followed by Clear and the marks slide off to the left (a failed save clears nothing).
 function annotSave(next) {
-  if (!ready || !annotReady) { toast('Not connected to the Mac'); return; }
+  if (!ready) { notConnected(); return; }
+  if (!annotReady) { toast('Still matching the marks with the Mac. Try again in a moment'); return; }
   if (annotSaving) return;   // one save at a time
   annotLift();
   const rid = ++annotRid;
@@ -1909,8 +1963,9 @@ function onAnnot(m) {
     clearTimeout(annotSaving.timer);
     const next = annotSaving.next;
     annotSaving = null;
-    toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Annotation.png'}` : (m.why || 'Save failed'));
-    if (next && m.ok && annotReady && m.gen === annotGen()) {   // the same marks and the same window that were saved
+    const clears = next && m.ok && annotReady && m.gen === annotGen();   // the same marks and the same window that were saved
+    toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Annotation.png'}${next && !clears ? '. The marks were not cleared' : ''}` : (m.why || 'Save failed'));
+    if (clears) {
       slideOff(marksCv);
       annotWipe();
       annotReady = false;   // the Mac answers with its (now empty) marks

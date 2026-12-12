@@ -390,6 +390,10 @@ final class SocketServer {
                 done(["ok": false, "why": "The pages did not all reach the Mac; nothing was saved"])
                 return
             }
+            // The save was heard whole (every page, the count, this request). It only writes if this connection is still the one
+            // that asked when the pages are drawn: a dropped or replaced iPad never gets a folder it did not hear about.
+            let asker = c.id
+            func stillAsked() -> Bool { !c.ended && active?.id == asker }
             Task {
                 guard board.loaded else {
                     done(["ok": false, "why": "The Board window is not ready; nothing was saved"])
@@ -402,6 +406,10 @@ final class SocketServer {
                         return
                     }
                     pngs.append(data)
+                    guard stillAsked() else {
+                        log.notice("pages save: client \(asker) is gone; nothing written")
+                        return
+                    }
                 }
                 do {
                     let name = try await Task.detached { try Self.savePagesToDesktop(pngs) }.value

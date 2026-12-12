@@ -61,7 +61,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 - Paste an image from the Mac clipboard onto the board.
 - Copy the board to the clipboard as a PNG, or save it to the Desktop as a PNG.
 - Backgrounds: dark, white, grid, or dots. Undo is on the iPad toolbar and redo is under More.
-- Next page: one tap keeps the page you drew, slides it off to the left, and gives you a fresh one to keep drawing on, on the iPad and in the Board window. Pages pile up on the iPad (a reload keeps them), and Save all writes every page to a new Desktop folder as `Page 01.png`, `Page 02.png`, and so on, plus one `Pages.pdf`.
+- Next page: one tap keeps the page you drew, slides it off to the left, and gives you a fresh one to keep drawing on, on the iPad and in the Board window. Pages pile up on the iPad (a reload keeps them; a page that cannot be stored stays on the board, and the page says so), and Save all writes every page to a new Desktop folder as `Page 01.png`, `Page 02.png`, and so on, plus one `Pages.pdf`.
 
 ## Show mode
 
