@@ -167,7 +167,7 @@ function notePressure(p) {
 
 function sendDown(X, Y, p) {   // X, Y: 0 to 1 of the target
   const b = ui.rightArmed ? 'right' : 'left';
-  send(`{"t":"down","x":${X},"y":${Y},"p":${p},"tx":${tx},"ty":${ty},"b":"${b}"}`);
+  send(JSON.stringify({ t: 'down', x: X, y: Y, p, tx, ty, b, gen: target?.gen }));
   stroke = true; lastX = X; lastY = Y;
   if (ui.rightArmed) setRight(false);   // only a real down uses up the right-click
 }

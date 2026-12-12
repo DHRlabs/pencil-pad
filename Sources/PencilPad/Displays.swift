@@ -356,28 +356,32 @@ final class Targets {
     }
 
     /// The window server's frame for one window (no Accessibility call, so a hung app cannot stall it), or nil if it has none.
-    private static func serverFrame(of window: CGWindowID) -> CGRect? {
+    private static func serverFrame(of window: CGWindowID, visibleOwner: pid_t? = nil) -> CGRect? {
         let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]] ?? []
         guard let entry = list.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == window }),
               let bounds = entry[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        if let visibleOwner {
+            guard (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == visibleOwner,
+                  (entry[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true else { return nil }
+        }
         return CGRect(dictionaryRepresentation: bounds as CFDictionary)
     }
 
-    /// The first touch after a quiet spell: the window target's frame as the window server has it now (one lookup, no Accessibility
-    /// call, so a hung app cannot delay the touch) is applied before the touch is handled, so a window that moved while nothing was
-    /// reading it is hit where it is. The Accessibility read that goes out behind it settles anything the two disagree on.
-    func refreshFrame() {
-        guard current.id == "window", pen.held == nil else { return }
-        if let window = windowID, let rect = Self.serverFrame(of: window), rect.width >= 1, rect.height >= 1 {
-            let old = current.rect
-            let moved = abs(rect.minX - old.minX) >= 2 || abs(rect.minY - old.minY) >= 2
-            let resized = abs(rect.width - old.width) >= 2 || abs(rect.height - old.height) >= 2
-            if moved || resized {
-                current = Target(id: current.id, name: current.name, rect: rect, app: current.app)
-                if resized { onFollowChange?() }
-            }
+    /// A new click needs the visible window's current frame, even if a hover just arrived.
+    func refreshFrameForDown() -> Bool {
+        guard current.id == "window" else { return true }
+        guard let followed, let window = windowID, let rect = Self.serverFrame(of: window, visibleOwner: followed.pid),
+              rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite,
+              rect.width >= 1, rect.height >= 1 else {
+            followWindow(force: true)
+            return false
         }
-        followWindow(force: true)
+        let old = current.rect
+        if rect != old {
+            current = Target(id: current.id, name: current.name, rect: rect, app: current.app)
+            if abs(rect.width - old.width) >= 2 || abs(rect.height - old.height) >= 2 { onFollowChange?() }
+        }
+        return true
     }
 
     private func applyFollow(_ rect: CGRect?, _ error: AXError, appRunning: Bool, serial: Int) {

@@ -598,10 +598,6 @@ final class SocketServer {
         }
         guard c === active else { return }
 
-        // The first touch after a quiet spell: a window target's frame is looked up first (a window may have moved while nothing was
-        // reading it). The touch does not wait for the app.
-        if t == "down", !pencilActive, targets.current.id == "window" { targets.refreshFrame() }
-
         /// Wire numbers; anything missing or non-finite counts as absent.
         func num(_ key: String) -> Double? {
             guard let value = (msg[key] as? NSNumber)?.doubleValue, value.isFinite else { return nil }
@@ -621,22 +617,24 @@ final class SocketServer {
             }
         }
         let x = num("x"), y = num("y")
-        let at = x.flatMap { x in y.map { y in targets.current.point(x: x, y: y) } }
+        func point() -> CGPoint? { x.flatMap { x in y.map { y in targets.current.point(x: x, y: y) } } }
         let pressure = num("p") ?? 0
         let tilt = (num("tx") ?? 0, num("ty") ?? 0)
 
         switch t {
         case "hover":
-            if let at { pen.hover(at) }
+            if let at = point() { pen.hover(at) }
         case "down":
-            if let at, let x, let y {
-                pen.down(at, page: CGPoint(x: x, y: y), target: targets.current, region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
-                         pressure: pressure, tilt: tilt, right: msg["b"] as? String == "right")
-            }
+            guard let x, let y, msg["gen"] == nil || num("gen").flatMap({ Int(exactly: $0) }) == targets.generation else { return }
+            if pen.held != nil { pen.release(reason: "down arrived while button held") }
+            guard targets.refreshFrameForDown() else { return }
+            pen.down(targets.current.point(x: x, y: y), page: CGPoint(x: x, y: y), target: targets.current,
+                     region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
+                     pressure: pressure, tilt: tilt, right: msg["b"] as? String == "right")
         case "move":
-            if let at { pen.move(at, pressure: pressure, tilt: tilt) }
+            if let at = point() { pen.move(at, pressure: pressure, tilt: tilt) }
         case "up":
-            if let at { pen.up(at) } else { pen.release(reason: "up without coordinates") }
+            if let at = point() { pen.up(at) } else { pen.release(reason: "up without coordinates") }
             targets.publishDeferredFrame()  // a resize seen while the button was held
         case "target":
             targets.followWindow(force: true)  // a fresh read is on its way; a resize is pushed when it lands
