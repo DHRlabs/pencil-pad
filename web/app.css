@@ -133,8 +133,6 @@ body.projecting #area-label { opacity: 0; }
   position: fixed;
   z-index: 10;
   top: calc(env(safe-area-inset-top, 0px) + 10px);
-  left: 50%;
-  transform: translateX(-50%);
   max-width: calc(100vw - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
   display: flex;
   align-items: center;
