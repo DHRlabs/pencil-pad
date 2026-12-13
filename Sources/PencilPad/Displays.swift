@@ -79,6 +79,14 @@ struct WindowInfo: @unchecked Sendable {
     let front: Bool  // the frontmost app's focused window
 }
 
+enum WindowChoice {
+    case selected, unavailable, missingWindowID
+
+    var why: String? {
+        self == .missingWindowID ? "This window could not be identified. Pick another window or a screen" : nil
+    }
+}
+
 @MainActor
 final class Targets {
     private let pen: Pen
@@ -98,7 +106,7 @@ final class Targets {
     var onChange: (@MainActor () -> Void)?
     /// The app that owns the window target.
     var windowPID: pid_t? { current.id == "window" ? followed?.pid : nil }
-    /// The window server's number for the window target, when it could be read: the one name that tells two windows of
+    /// The window server's number for the window target: the one name that tells two windows of
     /// one app apart however alike their title and frame are.
     var windowID: CGWindowID? { current.id == "window" ? followed?.windowID : nil }
     /// Moves on each time a window is made the target, so "the same window" can be told from "another window".
@@ -108,7 +116,7 @@ final class Targets {
     /// messages: the Mac drops any mark stamped with another number.
     private(set) var generation = Int.random(in: 1 << 20..<1 << 30)
     /// The Accessibility element of the window target, kept so the target follows that window.
-    private var followed: (element: AXUIElement, pid: pid_t, windowID: CGWindowID?)?
+    private var followed: (element: AXUIElement, pid: pid_t, windowID: CGWindowID)?
     /// Earliest time the followed window's frame is read again while only hovering.
     private var nextRead: TimeInterval = 0
     /// An app that did not answer is not asked again before this, not even for a Pencil down.
@@ -219,15 +227,15 @@ final class Targets {
         })
     }
 
-    /// Makes the front app's focused window the target (read now, not persisted). `done` is told whether it worked.
+    /// Makes the front app's focused window the target (read now, not persisted).
     /// `asker` is whoever asked (nil: the Mac's menu); a choice whose asker has gone is not applied, and takes no further
     /// Accessibility step once that is known.
-    func selectFrontWindow(asker: ChoiceAsker? = nil, _ done: @escaping @MainActor (Bool) -> Void) {
+    func selectFrontWindow(asker: ChoiceAsker? = nil, _ done: @escaping @MainActor (WindowChoice) -> Void) {
         let mine = choices.next(), choices = choices
         let live: @Sendable () -> Bool = { choices.isCurrent(mine) && asker?.hasLeft != true }
         guard let front = NSWorkspace.shared.frontmostApplication else {
             log.error("target window: no frontmost app; keeping previous target")
-            done(false)
+            done(.unavailable)
             return
         }
         let pid = front.processIdentifier, name = front.localizedName ?? "App"
@@ -237,34 +245,38 @@ final class Targets {
             var box = live() ? AXWindows.focusedWindow(pid: pid, name: name) : nil
             if !live() { box = nil }
             let target = box.flatMap { AXWindows.windowTarget($0.element, app: name) }
-            let windowID = live() ? box.flatMap { AXWindows.windowID($0.element) } : nil
+            let windowID = live() && target != nil ? box.flatMap { AXWindows.windowID($0.element) } : nil
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { done(false); return }
+                    guard let self else { done(.unavailable); return }
                     guard live() else {  // a newer choice came in, or the asker left, while this one waited on the app
                         log.notice("target: front window choice overtaken or its client is gone; not applied")
-                        done(false)
+                        done(.unavailable)
                         return
                     }
-                    guard let box, let target else { done(false); return }
+                    guard let box, let target else { done(.unavailable); return }
+                    guard let windowID else {
+                        log.error("target window: no window id for \(name, privacy: .public); keeping previous target")
+                        done(.missingWindowID)
+                        return
+                    }
                     self.current = target
                     self.follow(box.element, pid, windowID: windowID)
                     log.notice("target: \(self.current.name, privacy: .public) \(self.current.id, privacy: .public) rect \(NSStringFromRect(self.current.rect), privacy: .public)")
-                    done(true)
+                    done(.selected)
                 }
             }
         }
     }
 
     /// Makes window `n` of the latest list the target and brings it to the front: restore it if minimized,
-    /// activate its app, raise it, make it the app's main window. `done` is told false (target unchanged) for an
-    /// unknown id or a window that can no longer be read.
-    func pick(window n: Int, asker: ChoiceAsker? = nil, _ done: @escaping @MainActor (Bool) -> Void) {
+    /// activate its app, raise it, make it the app's main window. A window without a server id cannot be targeted.
+    func pick(window n: Int, asker: ChoiceAsker? = nil, _ done: @escaping @MainActor (WindowChoice) -> Void) {
         let mine = choices.next(), choices = choices
         let live: @Sendable () -> Bool = { choices.isCurrent(mine) && asker?.hasLeft != true }
         guard let info = listed[n] else {
             log.error("target: unknown window id \(n); keeping \(self.current.name, privacy: .public)")
-            done(false)
+            done(.unavailable)
             return
         }
         let running = NSRunningApplication(processIdentifier: info.pid)
@@ -274,30 +286,35 @@ final class Targets {
             // overtaken pick neither raises its window nor keeps the queue busy behind a slow app.
             let codes = AXWindows.raise(info, isCurrent: live)
             let target = live() ? AXWindows.windowTarget(info.element, app: info.app) : nil
-            let windowID = target == nil ? nil : AXWindows.windowID(info.element)
+            let windowID = target != nil && live() ? AXWindows.windowID(info.element) : nil
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { done(false); return }
+                    guard let self else { done(.unavailable); return }
                     guard live() else {  // a newer choice came in, or the asker left, while this one waited on the app
                         log.notice("target: window pick \(n) overtaken or its client is gone; not applied")
-                        done(false)
+                        done(.unavailable)
                         return
                     }
                     let activated = NSRunningApplication(processIdentifier: info.pid)?.activate() ?? false
                     log.notice("pick \(n): \(info.app, privacy: .public) frontmost \(codes.frontmost.rawValue) raise \(codes.raised.rawValue) main \(codes.main.rawValue) activate \(activated)")
-                    guard let target else { done(false); return }
-                    if let windowID, windowID == self.windowID { done(true); return }  // already the target window
+                    guard let target else { done(.unavailable); return }
+                    guard let windowID else {
+                        log.error("target window: no window id for \(info.app, privacy: .public); keeping previous target")
+                        done(.missingWindowID)
+                        return
+                    }
+                    if windowID == self.windowID { done(.selected); return }  // already the target window
                     self.current = target
                     self.follow(info.element, info.pid, windowID: windowID)
                     log.notice("target: \(self.current.name, privacy: .public) picked from the window list, rect \(NSStringFromRect(self.current.rect), privacy: .public)")
-                    done(true)
+                    done(.selected)
                 }
             }
         }
     }
 
     /// Starts following a window: its frame is read fresh, and no earlier timeout counts against it.
-    private func follow(_ element: AXUIElement, _ pid: pid_t, windowID: CGWindowID?) {
+    private func follow(_ element: AXUIElement, _ pid: pid_t, windowID: CGWindowID) {
         followed = (element, pid, windowID)
         windowSerial += 1
         nextRead = 0
@@ -370,7 +387,7 @@ final class Targets {
     /// A new click needs the visible window's current frame, even if a hover just arrived.
     func refreshFrameForDown() -> Bool {
         guard current.id == "window" else { return true }
-        guard let followed, let window = windowID, let rect = Self.serverFrame(of: window, visibleOwner: followed.pid),
+        guard let followed, let rect = Self.serverFrame(of: followed.windowID, visibleOwner: followed.pid),
               rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite,
               rect.width >= 1, rect.height >= 1 else {
             followWindow(force: true)
@@ -409,7 +426,7 @@ final class Targets {
 }
 
 /// The window-server number of an Accessibility window (not in the public headers; the same call window managers use).
-/// Looked up by name, so a system without it gives no number (and Annotate refuses) instead of failing to launch.
+/// Looked up by name. A system without it can still launch and target screens.
 private let axWindowNumber: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError)? = {
     guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }  // RTLD_DEFAULT
     return unsafeBitCast(symbol, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self)

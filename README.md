@@ -49,6 +49,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 ## Mouse mode and Board mode
 
 - Mouse mode: the Pencil drives the Mac cursor on the screen or window you picked.
+- If macOS cannot identify a window you pick, the iPad shows a message and keeps the previous target.
 - Board mode: the Pencil draws into a Board window on the Mac, and no mouse or key events are sent.
 - Switch modes from the iPad page.
 

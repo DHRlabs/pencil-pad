@@ -141,14 +141,16 @@ final class SocketServer {
         send(c, ["t": "screens", "screens": targets.screens.map(\.json)])
     }
 
-    func pushTarget() {
+    func pushTarget(why: String? = nil) {
         guard let c = active else { return }
-        sendTarget(c)
+        sendTarget(c, why: why)
     }
 
     /// The target, and right behind it, when a choice has been made since this connection last had its marks, the marks of that choice.
-    private func sendTarget(_ c: Client) {
-        send(c, ["t": "target", "target": targetJSON()])
+    private func sendTarget(_ c: Client, why: String? = nil) {
+        var msg: [String: Any] = ["t": "target", "target": targetJSON()]
+        msg["why"] = why
+        send(c, msg)
         if c.annotSynced != targets.generation { syncAnnot(c) }
     }
 
@@ -612,9 +614,10 @@ final class SocketServer {
         // when the answer comes back; the periodic tick keeps it fresh even with no hover.
         if t == "hover" { targets.followWindow() }
         // The Pencil coming back after 10 s away, while zoomed, shows where the iPad is looking.
+        var returningPencil = false
         if t == "hover" || t == "down" || t == "move" || t == "up" {
             let now = ProcessInfo.processInfo.systemUptime
-            if t == "hover" || t == "down", now - lastContact > 10 { outline.flash() }
+            returningPencil = now - lastContact > 10
             lastContact = now
             if !pencilActive {
                 pencilActive = true
@@ -628,11 +631,13 @@ final class SocketServer {
 
         switch t {
         case "hover":
+            if returningPencil { outline.flash() }
             if let at = point() { pen.hover(at) }
         case "down":
             guard let x, let y, msg["gen"] == nil || num("gen").flatMap({ Int(exactly: $0) }) == targets.generation else { return }
             if pen.held != nil { pen.release(reason: "down arrived while button held") }
             guard targets.refreshFrameForDown() else { return }
+            if returningPencil { outline.flash() }
             pen.down(targets.current.point(x: x, y: y), page: CGPoint(x: x, y: y), target: targets.current,
                      region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
                      pressure: pressure, tilt: tilt, right: msg["b"] as? String == "right")
@@ -649,13 +654,13 @@ final class SocketServer {
                 if msg["pick"] != nil {
                     // A pick that is not a whole number cannot name a listed window: nothing changes.
                     if let n = num("pick").flatMap({ Int(exactly: $0) }) {
-                        targets.pick(window: n, asker: c.asker) { [weak self] _ in self?.replyTarget(c) }
+                        targets.pick(window: n, asker: c.asker) { [weak self] choice in self?.replyTarget(c, why: choice.why) }
                     } else {
                         log.error("client \(c.id): window pick is not a whole number")
                         replyTarget(c)
                     }
                 } else {
-                    targets.selectFrontWindow(asker: c.asker) { [weak self] _ in self?.replyTarget(c) }
+                    targets.selectFrontWindow(asker: c.asker) { [weak self] choice in self?.replyTarget(c, why: choice.why) }
                 }
             } else {
                 if let id = msg["id"] as? String { targets.select(id) }
@@ -729,9 +734,9 @@ final class SocketServer {
         return UInt16(truncatingIfNeeded: rev)
     }
 
-    private func replyTarget(_ c: Client) {
+    private func replyTarget(_ c: Client, why: String? = nil) {
         guard !c.ended else { return }
-        sendTarget(c)
+        sendTarget(c, why: why)
     }
 
     private func authenticate(_ c: Client) {
