@@ -279,14 +279,15 @@ final class Targets {
             done(.unavailable)
             return
         }
-        let running = NSRunningApplication(processIdentifier: info.pid)
-        if running?.isHidden == true { running?.unhide() }
         AXWindows.queue.async { [weak self] in
-            // Between its Accessibility steps a pick checks that it is still the newest choice, and stops if not: an
-            // overtaken pick neither raises its window nor keeps the queue busy behind a slow app.
-            let codes = AXWindows.raise(info, isCurrent: live)
-            let target = live() ? AXWindows.windowTarget(info.element, app: info.app) : nil
-            let windowID = target != nil && live() ? AXWindows.windowID(info.element) : nil
+            let windowID = live() ? AXWindows.windowID(info.element) : nil
+            let codes = windowID.map { _ in
+                if let running = NSRunningApplication(processIdentifier: info.pid), running.isHidden, live() {
+                    running.unhide()
+                }
+                return AXWindows.raise(info, isCurrent: live)
+            }
+            let target = windowID != nil && live() ? AXWindows.windowTarget(info.element, app: info.app) : nil
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { done(.unavailable); return }
@@ -295,14 +296,14 @@ final class Targets {
                         done(.unavailable)
                         return
                     }
-                    let activated = NSRunningApplication(processIdentifier: info.pid)?.activate() ?? false
-                    log.notice("pick \(n): \(info.app, privacy: .public) frontmost \(codes.frontmost.rawValue) raise \(codes.raised.rawValue) main \(codes.main.rawValue) activate \(activated)")
-                    guard let target else { done(.unavailable); return }
-                    guard let windowID else {
+                    guard let windowID, let codes else {
                         log.error("target window: no window id for \(info.app, privacy: .public); keeping previous target")
                         done(.missingWindowID)
                         return
                     }
+                    let activated = NSRunningApplication(processIdentifier: info.pid)?.activate() ?? false
+                    log.notice("pick \(n): \(info.app, privacy: .public) frontmost \(codes.frontmost.rawValue) raise \(codes.raised.rawValue) main \(codes.main.rawValue) activate \(activated)")
+                    guard let target else { done(.unavailable); return }
                     if windowID == self.windowID { done(.selected); return }  // already the target window
                     self.current = target
                     self.follow(info.element, info.pid, windowID: windowID)

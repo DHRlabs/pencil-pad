@@ -617,17 +617,17 @@ final class SocketServer {
         // A window target follows its window. Its frame is read in the background (never on this thread) and applied
         // when the answer comes back; the periodic tick keeps it fresh even with no hover.
         if t == "hover" { targets.followWindow() }
-        // The Pencil coming back after 10 s away, while zoomed, shows where the iPad is looking.
-        var returningPencil = false
-        if t == "hover" || t == "down" || t == "move" || t == "up" {
+        func recordPencilContact() -> Bool {
             let now = ProcessInfo.processInfo.systemUptime
-            returningPencil = now - lastContact > 10
+            let returning = now - lastContact > 10
             lastContact = now
             if !pencilActive {
                 pencilActive = true
                 if targets.current.id == "window" { log.notice("follow: Pencil active again; background window reads resumed") }
             }
+            return returning
         }
+        let returningPencil = (t == "hover" || t == "move" || t == "up") && recordPencilContact()
         let x = num("x"), y = num("y")
         func point() -> CGPoint? { x.flatMap { x in y.map { y in targets.current.point(x: x, y: y) } } }
         let pressure = num("p") ?? 0
@@ -641,7 +641,7 @@ final class SocketServer {
             guard let x, let y, msg["gen"] == nil || num("gen").flatMap({ Int(exactly: $0) }) == targets.generation else { return }
             if pen.held != nil { pen.release(reason: "down arrived while button held") }
             guard targets.refreshFrameForDown() else { return }
-            if returningPencil { outline.flash() }
+            if recordPencilContact() { outline.flash() }
             pen.down(targets.current.point(x: x, y: y), page: CGPoint(x: x, y: y), target: targets.current,
                      region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
                      pressure: pressure, tilt: tilt, right: msg["b"] as? String == "right")

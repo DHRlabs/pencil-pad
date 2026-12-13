@@ -49,7 +49,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 ## Mouse mode and Board mode
 
 - Mouse mode: the Pencil drives the Mac cursor on the screen or window you picked.
-- If macOS cannot identify a window you pick, the iPad shows a message and keeps the previous target.
+- If macOS cannot identify a window you pick, the iPad shows a message, keeps the previous target, and leaves the Mac's windows in place.
 - Board mode: the Pencil draws into a Board window on the Mac, and no mouse or key events are sent.
 - Switch modes from the iPad page.
 
@@ -69,6 +69,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 
 - Show streams the target Mac window or screen onto the iPad, so you can see what you are drawing on.
 - Tap Zoom and pinch into part of a screen, and the stream follows the part you zoomed to.
+- The zoom outline can flash when the Pencil returns after 10 seconds away. A dropped tap preserves that timer.
 - The page effects stop while it shows (and on the Board), and the Pencil keeps driving the Mac.
 
 ## Features
