@@ -325,23 +325,27 @@ final class SocketServer {
             var ok = false
             var name = ""
             var bytes = 0
-            if let data = await board.png() {
+            var why: String?
+            do {
+                let data = try await board.png()
                 bytes = data.count
                 if what == "save" {
-                    do {
-                        // Off the main thread: the first write to the Desktop can sit behind a permission prompt.
-                        name = try await Task.detached { try Self.saveToDesktop(data) }.value
-                        ok = true
-                    } catch {
-                        log.error("board: save failed: \(error.localizedDescription, privacy: .public)")
-                    }
+                    // The first write to the Desktop can sit behind a permission prompt.
+                    name = try await Task.detached { try Self.saveToDesktop(data) }.value
+                    ok = true
                 } else {
                     NSPasteboard.general.clearContents()
                     ok = NSPasteboard.general.setData(data, forType: .png)
                 }
+            } catch BoardWindow.RenderError.missingPicture {
+                why = "A pasted picture could not be read"
+            } catch {
+                log.error("board \(what, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
             log.notice("board \(what, privacy: .public): \(ok ? "ok" : "failed", privacy: .public), \(bytes) bytes")
-            send(c, ["t": "board", "op": "done", "what": what, "ok": ok, "name": name])
+            var reply: [String: Any] = ["t": "board", "op": "done", "what": what, "ok": ok, "name": name]
+            reply["why"] = why
+            send(c, reply)
         }
     }
 

@@ -1624,8 +1624,8 @@ function onBoard(m) {
     if (m.ok) placeImage(m); else toast(m.why || 'Nothing to paste');
   } else if (m.op === 'done') {
     if (m.what === 'save' && pendingSave) { clearTimeout(pendingSave); pendingSave = 0; }
-    if (m.what === 'copy') toast(m.ok ? 'Copied to Mac clipboard' : 'Copy failed');
-    else toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Board.png'}` : 'Save failed');
+    if (m.what === 'copy') toast(m.ok ? 'Copied to Mac clipboard' : m.why || 'Copy failed');
+    else toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Board.png'}` : m.why || 'Save failed');
   }
 }
 
