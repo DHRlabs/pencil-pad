@@ -141,14 +141,16 @@ final class SocketServer {
         send(c, ["t": "screens", "screens": targets.screens.map(\.json)])
     }
 
-    func pushTarget() {
+    func pushTarget(why: String? = nil) {
         guard let c = active else { return }
-        sendTarget(c)
+        sendTarget(c, why: why)
     }
 
     /// The target, and right behind it, when a choice has been made since this connection last had its marks, the marks of that choice.
-    private func sendTarget(_ c: Client) {
-        send(c, ["t": "target", "target": targetJSON()])
+    private func sendTarget(_ c: Client, why: String? = nil) {
+        var msg: [String: Any] = ["t": "target", "target": targetJSON()]
+        msg["why"] = why
+        send(c, msg)
         if c.annotSynced != targets.generation { syncAnnot(c) }
     }
 
@@ -323,23 +325,27 @@ final class SocketServer {
             var ok = false
             var name = ""
             var bytes = 0
-            if let data = await board.png() {
+            var why: String?
+            do {
+                let data = try await board.png()
                 bytes = data.count
                 if what == "save" {
-                    do {
-                        // Off the main thread: the first write to the Desktop can sit behind a permission prompt.
-                        name = try await Task.detached { try Self.saveToDesktop(data) }.value
-                        ok = true
-                    } catch {
-                        log.error("board: save failed: \(error.localizedDescription, privacy: .public)")
-                    }
+                    // The first write to the Desktop can sit behind a permission prompt.
+                    name = try await Task.detached { try Self.saveToDesktop(data) }.value
+                    ok = true
                 } else {
                     NSPasteboard.general.clearContents()
                     ok = NSPasteboard.general.setData(data, forType: .png)
                 }
+            } catch BoardWindow.RenderError.missingPicture {
+                why = "A pasted picture could not be read"
+            } catch {
+                log.error("board \(what, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
             log.notice("board \(what, privacy: .public): \(ok ? "ok" : "failed", privacy: .public), \(bytes) bytes")
-            send(c, ["t": "board", "op": "done", "what": what, "ok": ok, "name": name])
+            var reply: [String: Any] = ["t": "board", "op": "done", "what": what, "ok": ok, "name": name]
+            reply["why"] = why
+            send(c, reply)
         }
     }
 
@@ -611,16 +617,17 @@ final class SocketServer {
         // A window target follows its window. Its frame is read in the background (never on this thread) and applied
         // when the answer comes back; the periodic tick keeps it fresh even with no hover.
         if t == "hover" { targets.followWindow() }
-        // The Pencil coming back after 10 s away, while zoomed, shows where the iPad is looking.
-        if t == "hover" || t == "down" || t == "move" || t == "up" {
+        func recordPencilContact() -> Bool {
             let now = ProcessInfo.processInfo.systemUptime
-            if t == "hover" || t == "down", now - lastContact > 10 { outline.flash() }
+            let returning = now - lastContact > 10
             lastContact = now
             if !pencilActive {
                 pencilActive = true
                 if targets.current.id == "window" { log.notice("follow: Pencil active again; background window reads resumed") }
             }
+            return returning
         }
+        let returningPencil = (t == "hover" || t == "move" || t == "up") && recordPencilContact()
         let x = num("x"), y = num("y")
         func point() -> CGPoint? { x.flatMap { x in y.map { y in targets.current.point(x: x, y: y) } } }
         let pressure = num("p") ?? 0
@@ -628,11 +635,13 @@ final class SocketServer {
 
         switch t {
         case "hover":
+            if returningPencil { outline.flash() }
             if let at = point() { pen.hover(at) }
         case "down":
             guard let x, let y, msg["gen"] == nil || num("gen").flatMap({ Int(exactly: $0) }) == targets.generation else { return }
             if pen.held != nil { pen.release(reason: "down arrived while button held") }
             guard targets.refreshFrameForDown() else { return }
+            if recordPencilContact() { outline.flash() }
             pen.down(targets.current.point(x: x, y: y), page: CGPoint(x: x, y: y), target: targets.current,
                      region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
                      pressure: pressure, tilt: tilt, right: msg["b"] as? String == "right")
@@ -649,13 +658,13 @@ final class SocketServer {
                 if msg["pick"] != nil {
                     // A pick that is not a whole number cannot name a listed window: nothing changes.
                     if let n = num("pick").flatMap({ Int(exactly: $0) }) {
-                        targets.pick(window: n, asker: c.asker) { [weak self] _ in self?.replyTarget(c) }
+                        targets.pick(window: n, asker: c.asker) { [weak self] choice in self?.replyTarget(c, why: choice.why) }
                     } else {
                         log.error("client \(c.id): window pick is not a whole number")
                         replyTarget(c)
                     }
                 } else {
-                    targets.selectFrontWindow(asker: c.asker) { [weak self] _ in self?.replyTarget(c) }
+                    targets.selectFrontWindow(asker: c.asker) { [weak self] choice in self?.replyTarget(c, why: choice.why) }
                 }
             } else {
                 if let id = msg["id"] as? String { targets.select(id) }
@@ -729,9 +738,9 @@ final class SocketServer {
         return UInt16(truncatingIfNeeded: rev)
     }
 
-    private func replyTarget(_ c: Client) {
+    private func replyTarget(_ c: Client, why: String? = nil) {
         guard !c.ended else { return }
-        sendTarget(c)
+        sendTarget(c, why: why)
     }
 
     private func authenticate(_ c: Client) {

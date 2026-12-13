@@ -404,6 +404,7 @@ function onMessage(data) {
       break;
     case 'target':
       setTarget(m.target);
+      if (m.why) toast(m.why);
       break;
     case 'windows':
       showWindows(m.list);
@@ -1258,29 +1259,44 @@ const pagenoEl = $('pageno'), saveAllBtn = bar.querySelector('[data-b="saveall"]
 // The open database. A failed open is forgotten, so the next call tries again.
 function pagesDB() {
   if (!pagesDb) {
-    pagesDb = new Promise((resolve, reject) => {
+    const forget = () => { if (pagesDb === opening) pagesDb = null; };
+    const opening = new Promise((resolve, reject) => {
       const r = indexedDB.open('pencilpad', 1);
       r.onupgradeneeded = () => r.result.createObjectStore('pages', { keyPath: 'n' });
       r.onsuccess = () => {
         const d = r.result;
-        d.onclose = () => { pagesDb = null; };
-        d.onversionchange = () => { d.close(); pagesDb = null; };
+        d.onclose = forget;
+        d.onversionchange = () => { d.close(); forget(); };
         resolve(d);
       };
       r.onerror = r.onblocked = () => reject(r.error || new Error('blocked'));
-    }).catch((e) => { pagesDb = null; throw e; });
+    }).catch((e) => { forget(); throw e; });
+    pagesDb = opening;
   }
   return pagesDb;
 }
 
 // Resolve with the request result only after the transaction commits.
-function pagesTx(fn, write = false) {
-  return pagesDB().then((d) => new Promise((resolve, reject) => {
-    const t = d.transaction('pages', write ? 'readwrite' : 'readonly');
-    t.onerror = t.onabort = () => reject(t.error);
-    const out = fn(t.objectStore('pages'));
-    t.oncomplete = () => resolve(out.result);
-  }));
+async function pagesTx(fn, write = false) {
+  for (let attempt = 0; ; attempt++) {
+    const opening = pagesDB();
+    const d = await opening;
+    let t;
+    try {
+      t = d.transaction('pages', write ? 'readwrite' : 'readonly');
+    } catch (e) {
+      if (e.name !== 'InvalidStateError') throw e;
+      // Safari can close an idle connection without an event. Reopen before running any work.
+      if (pagesDb === opening) pagesDb = null;
+      if (attempt > 0) throw e;
+      continue;
+    }
+    return new Promise((resolve, reject) => {
+      t.onerror = t.onabort = () => reject(t.error);
+      const out = fn(t.objectStore('pages'));
+      t.oncomplete = () => resolve(out.result);
+    });
+  }
 }
 
 async function loadPile() {
@@ -1608,8 +1624,8 @@ function onBoard(m) {
     if (m.ok) placeImage(m); else toast(m.why || 'Nothing to paste');
   } else if (m.op === 'done') {
     if (m.what === 'save' && pendingSave) { clearTimeout(pendingSave); pendingSave = 0; }
-    if (m.what === 'copy') toast(m.ok ? 'Copied to Mac clipboard' : 'Copy failed');
-    else toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Board.png'}` : 'Save failed');
+    if (m.what === 'copy') toast(m.ok ? 'Copied to Mac clipboard' : m.why || 'Copy failed');
+    else toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Board.png'}` : m.why || 'Save failed');
   }
 }
 

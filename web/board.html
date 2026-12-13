@@ -79,10 +79,9 @@
       for (const msg of list) one(msg);
       schedule();
     },
-    // The whole board as a PNG data URL at 3840x2160, for copy and save on the Mac. It waits until every
-    // pasted image on the board has decoded (one that cannot be loaded counts as done and is left out).
+    // The whole board as a PNG data URL at 3840x2160, or missing-picture if a pasted image cannot be read.
     async png() {
-      await board.imagesReady();
+      if (!await board.imagesReady()) return 'missing-picture';
       const off = document.createElement('canvas');
       off.width = 3840; off.height = 2160;
       render(board, off.getContext('2d'), 3840, 2160);

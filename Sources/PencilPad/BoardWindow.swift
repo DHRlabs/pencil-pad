@@ -139,16 +139,16 @@ final class BoardWindow: NSObject {
         }
     }
 
-    /// The whole board as PNG data, drawn by the page itself at 3840x2160. Nil at once if the page is not up.
-    func png() async -> Data? {
-        guard loaded, ready else { return nil }
+    /// The whole board as PNG data, drawn by the page itself at 3840x2160.
+    func png() async throws -> Data {
+        guard loaded, ready else { throw RenderError.unavailable }
         let load = pageLoads
         // Ink sent just before the export is still queued; the picture must include it.
         while draining || !pending.isEmpty {
             try? await Task.sleep(for: .milliseconds(5))
         }
-        guard loaded, ready, pageLoads == load else { return nil }
-        return try? await render("return await PencilBoard.png()", arguments: [:])
+        guard loaded, ready, pageLoads == load else { throw RenderError.unavailable }
+        return try await render("return await PencilBoard.png()", arguments: [:])
     }
 
     enum RenderError: Error {

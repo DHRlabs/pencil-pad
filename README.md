@@ -49,6 +49,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 ## Mouse mode and Board mode
 
 - Mouse mode: the Pencil drives the Mac cursor on the screen or window you picked.
+- If macOS cannot identify a window you pick, the iPad shows a message, keeps the previous target, and leaves the Mac's windows in place.
 - Board mode: the Pencil draws into a Board window on the Mac, and no mouse or key events are sent.
 - Switch modes from the iPad page.
 
@@ -59,7 +60,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 - A plain Mac window that shows only the drawing, so you can share it in a video call.
 - Pen, marker, and eraser, plus shapes (line, arrow, rectangle, ellipse), text labels, and sticky notes.
 - Paste an image from the Mac clipboard onto the board.
-- Copy the board to the clipboard as a PNG, or save it to the Desktop as a PNG.
+- Copy the board to the clipboard as a PNG, or save it to the Desktop as a PNG. If a pasted picture cannot be read, Copy and Save stop and the iPad explains why.
 - Backgrounds: dark, white, grid, or dots. Undo is on the iPad toolbar and redo is under More. Opening More keeps a text or sticky note draft open. Undo and Redo discard the draft.
 - Next page: one tap keeps the page you drew, slides it off to the left, and gives you a fresh one to keep drawing on, on the iPad and in the Board window. Pages pile up on the iPad (a reload keeps them; a page that cannot be stored stays on the board, and the page says so), and Save all writes every page to a new Desktop folder as `Page 01.png`, `Page 02.png`, and so on, plus one `Pages.pdf`.
 - Tabs in the same browser share the kept pages. Save all keeps any pages added during the save. If a pasted picture cannot be read, Save all reports the affected page and keeps the pile.
@@ -68,6 +69,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 
 - Show streams the target Mac window or screen onto the iPad, so you can see what you are drawing on.
 - Tap Zoom and pinch into part of a screen, and the stream follows the part you zoomed to.
+- The zoom outline can flash when the Pencil returns after 10 seconds away. A dropped tap preserves that timer.
 - The page effects stop while it shows (and on the Board), and the Pencil keeps driving the Mac.
 
 ## Features

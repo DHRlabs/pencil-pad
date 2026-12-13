@@ -133,8 +133,6 @@ body.projecting #area-label { opacity: 0; }
   position: fixed;
   z-index: 10;
   top: calc(env(safe-area-inset-top, 0px) + 10px);
-  left: 50%;
-  transform: translateX(-50%);
   max-width: calc(100vw - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
   display: flex;
   align-items: center;
@@ -373,7 +371,7 @@ body:not([data-mode="board"]) #board-tools { display: none; }
 }
 #bar svg .f, .pop svg .f { fill: currentColor; stroke: none; }
 #bar button.active, #bar button.on { color: rgb(var(--accent)); background: rgb(var(--accent) / .13); box-shadow: inset 0 0 0 1px rgb(var(--accent) / .4); }
-#bar button.go { color: #fff; font-weight: 700; background: rgb(var(--accent)); box-shadow: none; }
+#bar button.go { color: #071318; font-weight: 700; background: rgb(var(--accent)); box-shadow: none; }
 #bar button.go:active { background: rgb(var(--accent)); }
 #bar button.mark { color: #ffb3ad; background: rgb(255 69 58 / .2); box-shadow: inset 0 0 0 1px rgb(255 69 58 / .45); }
 #bar button:disabled { opacity: .35; pointer-events: none; }
