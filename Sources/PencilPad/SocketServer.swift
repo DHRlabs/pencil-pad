@@ -13,8 +13,6 @@ final class Client {
     var lastFrame = ProcessInfo.processInfo.systemUptime
     /// The Board window's `pageLoads` when this connection was last asked to replay (-1: never).
     var boardReplayed = -1
-    /// Input messages waiting, in order, for a fresh window frame before the first touch after a quiet spell (nil: none waiting).
-    var held: [Data]?
     /// The target choice whose marks this connection was last sent whole (nil: none yet).
     var annotSynced: Int?
     /// Version of the page's wire protocol, from its hello: 2 tags what it asks to see (`rev`) and expects tagged frames; a page whose
@@ -103,7 +101,9 @@ final class SocketServer {
     }
 
     func start() {
-        let params = NWParameters.tcp
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true  // small input and ping frames go out at once
+        let params = NWParameters(tls: nil, tcp: tcp)
         params.allowLocalEndpointReuse = true
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
@@ -386,10 +386,15 @@ final class SocketServer {
         case "save":
             guard let saving = pageSave, saving.client == c.id, saving.rid == rid else { return }
             pageSave = nil
-            guard let n = Self.integer(msg["n"], in: 1...10000), (0..<n).allSatisfy({ saving.pages[$0]?.isEmpty == false }) else {
+            guard let n = Self.integer(msg["n"], in: 1...10000), saving.pages.count == n,
+                  (0..<n).allSatisfy({ saving.pages[$0]?.isEmpty == false }) else {
                 done(["ok": false, "why": "The pages did not all reach the Mac; nothing was saved"])
                 return
             }
+            // The save was heard whole (every page, the count, this request). It only writes if this connection is still the one
+            // that asked when the pages are drawn: a dropped or replaced iPad never gets a folder it did not hear about.
+            let asker = c.id
+            func stillAsked() -> Bool { !c.ended && active?.id == asker }
             Task {
                 guard board.loaded else {
                     done(["ok": false, "why": "The Board window is not ready; nothing was saved"])
@@ -397,11 +402,19 @@ final class SocketServer {
                 }
                 var pngs: [Data] = []
                 for i in 0..<n {
-                    guard let data = await board.png(of: saving.pages[i] ?? []) else {
+                    do {
+                        pngs.append(try await board.png(of: saving.pages[i] ?? []))
+                    } catch BoardWindow.RenderError.missingPicture {
+                        done(["ok": false, "why": "A pasted picture on page \(i + 1) could not be read; nothing was saved"])
+                        return
+                    } catch {
                         done(["ok": false, "why": "Page \(i + 1) could not be drawn; nothing was saved"])
                         return
                     }
-                    pngs.append(data)
+                    guard stillAsked() else {
+                        log.notice("pages save: client \(asker) is gone; nothing written")
+                        return
+                    }
                 }
                 do {
                     let name = try await Task.detached { try Self.savePagesToDesktop(pngs) }.value
@@ -590,20 +603,6 @@ final class SocketServer {
         }
         guard c === active else { return }
 
-        // The first touch after a quiet spell waits for a fresh read of a window target's frame (a window may have moved
-        // while nothing was reading it), and input behind it waits in order. Pings and everything else go on as usual.
-        if c.held != nil, t != "ping" { c.held?.append(data); return }
-        if t == "down", !pencilActive, targets.current.id == "window" {
-            c.held = [data]
-            log.notice("follow: first touch after a quiet spell; reading the window's frame before it")
-            targets.refreshFrame { [weak self] in self?.releaseHeld(c) }
-            Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(150))  // never wait longer than this for a slow app
-                self?.releaseHeld(c)
-            }
-            return
-        }
-
         /// Wire numbers; anything missing or non-finite counts as absent.
         func num(_ key: String) -> Double? {
             guard let value = (msg[key] as? NSNumber)?.doubleValue, value.isFinite else { return nil }
@@ -623,22 +622,24 @@ final class SocketServer {
             }
         }
         let x = num("x"), y = num("y")
-        let at = x.flatMap { x in y.map { y in targets.current.point(x: x, y: y) } }
+        func point() -> CGPoint? { x.flatMap { x in y.map { y in targets.current.point(x: x, y: y) } } }
         let pressure = num("p") ?? 0
         let tilt = (num("tx") ?? 0, num("ty") ?? 0)
 
         switch t {
         case "hover":
-            if let at { pen.hover(at) }
+            if let at = point() { pen.hover(at) }
         case "down":
-            if let at, let x, let y {
-                pen.down(at, page: CGPoint(x: x, y: y), target: targets.current, region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
-                         pressure: pressure, tilt: tilt, right: msg["b"] as? String == "right")
-            }
+            guard let x, let y, msg["gen"] == nil || num("gen").flatMap({ Int(exactly: $0) }) == targets.generation else { return }
+            if pen.held != nil { pen.release(reason: "down arrived while button held") }
+            guard targets.refreshFrameForDown() else { return }
+            pen.down(targets.current.point(x: x, y: y), page: CGPoint(x: x, y: y), target: targets.current,
+                     region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
+                     pressure: pressure, tilt: tilt, right: msg["b"] as? String == "right")
         case "move":
-            if let at { pen.move(at, pressure: pressure, tilt: tilt) }
+            if let at = point() { pen.move(at, pressure: pressure, tilt: tilt) }
         case "up":
-            if let at { pen.up(at) } else { pen.release(reason: "up without coordinates") }
+            if let at = point() { pen.up(at) } else { pen.release(reason: "up without coordinates") }
             targets.publishDeferredFrame()  // a resize seen while the button was held
         case "target":
             targets.followWindow(force: true)  // a fresh read is on its way; a resize is pushed when it lands
@@ -726,14 +727,6 @@ final class SocketServer {
             return nil
         }
         return UInt16(truncatingIfNeeded: rev)
-    }
-
-    /// The fresh frame is in (or the wait ran out): the touch that waited, and what came behind it, go through in order.
-    private func releaseHeld(_ c: Client) {
-        guard let held = c.held else { return }
-        c.held = nil
-        pencilActive = true
-        for data in held where !c.ended { handle(c, data) }
     }
 
     private func replyTarget(_ c: Client) {

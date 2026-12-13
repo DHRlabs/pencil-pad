@@ -37,7 +37,7 @@ body {
 
 #fx, #surface { position: fixed; inset: 0; width: 100%; height: 100%; }
 #fx { display: block; }
-body[data-style="off"] #fx, body.nofx #fx, body.quiet #fx, body.quiet #style { display: none; }
+body[data-style="off"] #fx, body.nofx #fx, body.quiet #fx { display: none; }
 #surface { touch-action: none; }
 
 /* Active area: the frame dims everything outside it with one big shadow. */
@@ -89,11 +89,11 @@ body.drawn #hint { opacity: 0; }
    are stopped while it shows. */
 #proj {
   position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none;
-  mix-blend-mode: screen; opacity: 0; border-radius: 4px;
+  opacity: 0; border-radius: 4px;
   transition: left .28s cubic-bezier(.2,.8,.2,1), top .28s cubic-bezier(.2,.8,.2,1),
               width .28s cubic-bezier(.2,.8,.2,1), height .28s cubic-bezier(.2,.8,.2,1), opacity .2s ease;
 }
-body.projecting #proj { opacity: 1; }
+body.projecting #proj { opacity: 1; mix-blend-mode: screen; }
 body.zooming #proj { transition: opacity .2s ease; }
 /* With marks up the picture does not glide to a new place on a rotation or a refit: the marks are redrawn there at once,
    so both land together. */
@@ -111,10 +111,9 @@ body.zooming #area { transition: none; }
   padding: 9px 16px; border-radius: 14px; white-space: nowrap;
   font-size: 13px; font-weight: 600; color: rgb(var(--accent));
   background: var(--glass); border: 1px solid rgb(var(--accent) / .4);
-  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
   opacity: 0; transition: opacity .2s ease;
 }
-body.zoomarmed:not(.zooming) #zoomhint { opacity: 1; }
+body.zoomarmed:not(.zooming) #zoomhint { opacity: 1; -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 /* The zoom level and where the region sits in the target, small, in the corner of the active area. */
 #zoomhud { position: absolute; right: 12px; bottom: 10px; display: none; align-items: center; gap: 8px; opacity: .85; }
 body.zoomed #zoomhud, body.projecting #zoomhud { display: flex; }
@@ -139,7 +138,7 @@ body.projecting #area-label { opacity: 0; }
   max-width: calc(100vw - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   padding: 5px;
   border-radius: 18px;
   background: var(--glass);
@@ -157,37 +156,35 @@ body.projecting #area-label { opacity: 0; }
   background: transparent;
   color: var(--text);
   font: inherit;
-  height: 42px;
+  height: 44px;
   min-width: 44px;
   padding: 0 10px;
   border-radius: 13px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 5px;
   touch-action: manipulation;
   cursor: pointer;
   transition: background .15s ease, color .15s ease, box-shadow .2s ease, transform .1s ease;
 }
 #bar button[hidden] { display: none; }
 #bar button:active { background: rgb(255 255 255 / .12); transform: scale(.95); }
-#bar svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-#bar .text { font-size: 14px; font-weight: 700; letter-spacing: .04em; text-transform: lowercase; }
-#bar .wide { padding: 0 12px; }
-.sep { width: 1px; height: 24px; margin: 0 5px; background: var(--line); flex: none; }
-.group { display: flex; gap: 2px; min-width: 0; }
+#bar svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#bar .wide { padding: 0 9px; font-size: 14.5px; background: rgb(255 255 255 / .07); }
+.sep { width: 1px; height: 24px; margin: 0 2px; background: var(--line); flex: none; }
+.group { display: flex; gap: 1px; min-width: 0; }
 
-.status { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 9px; height: 42px; color: var(--muted); font-size: 12px; }
+.status { display: flex; align-items: center; padding: 0 9px 0 8px; height: 44px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: #f5b942; box-shadow: 0 0 10px #f5b942; }
 body[data-conn="live"] .status .dot { background: #3ef08f; box-shadow: 0 0 10px #3ef08f; }
 body[data-conn="connecting"] .status .dot,
 body[data-conn="retry"] .status .dot { animation: pulse 1.1s ease-in-out infinite; }
 body[data-conn="denied"] .status .dot { background: #ff4d6a; box-shadow: 0 0 10px #ff4d6a; }
-body[data-conn="denied"] #status-text { color: #ff8095; }
 body[data-conn="replaced"] .status .dot { background: #8a8fa6; box-shadow: none; }
 @keyframes pulse { 50% { opacity: .25; } }
 
-#bar .chip { max-width: 170px; color: var(--muted); }
+#bar .chip { max-width: 200px; color: var(--muted); }
 #bar .chip span { overflow: hidden; text-overflow: ellipsis; }
 #bar .chip.active {
   color: rgb(var(--accent));
@@ -241,11 +238,10 @@ body[data-conn="replaced"] .status .dot { background: #8a8fa6; box-shadow: none;
 #winmenu .note { padding: 13px 14px; color: var(--muted); font-weight: 500; }
 
 #rclick .fill { fill: currentColor; stroke: none; opacity: .35; }
-#bar #rclick.armed {
+#rclick.armed {
   color: #ffb547;
   background: rgb(255 181 71 / .16);
-  box-shadow: inset 0 0 0 1px rgb(255 181 71 / .6), 0 0 20px rgb(255 181 71 / .35);
-  animation: pulse 1s ease-in-out infinite;
+  box-shadow: inset 0 0 0 1px rgb(255 181 71 / .6);
 }
 #rclick.armed .fill { opacity: 1; }
 body.rarmed .corner { border-color: #ffb547; filter: drop-shadow(0 0 7px #ffb547); }
@@ -260,20 +256,20 @@ body.rarmed .corner { border-color: #ffb547; filter: drop-shadow(0 0 7px #ffb547
   box-shadow: inset 0 0 0 1px rgb(var(--accent) / .6), 0 0 20px rgb(var(--accent) / .35);
   animation: pulse 1s ease-in-out infinite;
 }
-#bar #aim { position: relative; }
+#aim { position: relative; }
 #aim .core { fill: currentColor; stroke: none; opacity: .45; }
 #aim[data-mode="soft"] .core { opacity: .75; }
 #aim[data-mode="firm"] .core { opacity: 1; }
 #aim[data-mode="off"] { color: var(--muted); }
-#bar #aim:not([data-mode="off"]) { color: rgb(var(--accent)); }
+#aim:not([data-mode="off"]) { color: rgb(var(--accent)); }
 .hoverdot {
-  display: none; position: absolute; top: 7px; right: 6px;
+  display: none; position: absolute; top: 12px; right: 10px;
   width: 6px; height: 6px; border-radius: 50%;
   background: #3ef08f; box-shadow: 0 0 6px #3ef08f;
 }
 #aim.hover .hoverdot { display: block; }
 /* No pen pressure seen yet: Aim is waiting (every touch clicks), so the chip shows the mode dimmed. */
-#bar #aim.nopressure { color: var(--muted); opacity: .6; }
+#aim.nopressure { color: var(--muted); opacity: .6; }
 #aim.nopressure .core { fill: none; stroke: currentColor; stroke-width: 1.4; opacity: 1; }
 
 body[data-style="off"] .swatch { background: none; box-shadow: inset 0 0 0 1.5px var(--muted); }
@@ -281,36 +277,19 @@ body[data-style="off"] .swatch { background: none; box-shadow: inset 0 0 0 1.5px
 #fs .off, body.fs #fs .on { display: none; }
 body.fs #fs .off { display: block; }
 
-#tuck svg { transition: transform .25s ease; }
+/* Hide toolbar lives under More; while the toolbar is hidden the chevron is what brings it back. */
+#bar:not(.tucked) #tuck { display: none; }
+#tuck svg { transform: rotate(180deg); }
 #bar.tucked > :not(.keep) { display: none !important; }
-#bar.tucked #tuck svg { transform: rotate(180deg); }
-#bar.tucked .status #status-text { display: none; }
 
-@media (max-width: 900px) {
-  /* Narrow (portrait) toolbar: labels go, buttons keep their 44 px touch size, spacing tightens. */
-  #status-text, #style-name, #aim-name { display: none; }
-  #bar .chip { max-width: 104px; }
-  #bar button, #bar .wide { padding: 0 6px; }
-  .status { padding: 0 6px; }
-  .sep { margin: 0 2px; }
+/* The worded row is one line when it fits and wraps onto a second, centered line when it does not. */
+#bar {
+  left: 0; right: 0; margin-inline: auto; transform: none;
+  width: fit-content;
+  flex-wrap: wrap; justify-content: center; row-gap: 3px;
 }
-
-/* The Zoom button needs room: on the narrowest iPad portrait widths the Mouse tools take 40 px, as the Board tools do. */
-@media (max-width: 800px) {
-  #mouse-tools .tool, #bar #tuck { min-width: 40px; }
-  #mouse-tools { gap: 1px; }
-}
-
-/* Mouse mode, narrower than about a 10 inch landscape (a portrait iPad): the tools wrap onto a second, centered row instead
-   of running into each other when Annotate's Save and Clear join them. Wider, the one row is exactly as it was. */
-@media (max-width: 1169px) {
-  body:not([data-mode="board"]) #bar {
-    left: 0; right: 0; margin-inline: auto; transform: none;
-    width: fit-content;
-    flex-wrap: wrap; justify-content: center; row-gap: 3px;
-  }
-  body:not([data-mode="board"]) #mouse-tools { flex-wrap: wrap; justify-content: center; row-gap: 2px; }
-}
+.group { flex-wrap: wrap; justify-content: center; row-gap: 2px; }
+.group[hidden] { display: none; }
 
 /* Wrong link or taken over elsewhere: the socket stops retrying until the person acts. */
 .overlay {
@@ -375,33 +354,65 @@ body[data-mode="board"] #area { box-shadow: 0 0 0 1px rgb(var(--accent) / .22), 
 #hint, #area-label { transition: opacity .6s ease; }
 body[data-mode="board"].inked #hint, body[data-mode="board"].inked #area-label { opacity: 0; }
 
-body[data-mode="board"] #mouse-tools,
-body[data-mode="board"] #targets,
-body[data-mode="board"] #targets-sep { display: none; }
-body:not([data-mode="board"]) #board-tools,
-body:not([data-mode="board"]) #page-tools { display: none; }
+body[data-mode="board"] #mouse-tools { display: none; }
+body:not([data-mode="board"]) #board-tools { display: none; }
 
 /* Mouse | Board switch: one pill, always in the same spot. */
 #bar .seg { display: flex; gap: 0; border-radius: 14px; flex: none; background: rgb(255 255 255 / .05); box-shadow: inset 0 0 0 1px var(--line); }
-#bar .seg button { color: var(--muted); }
+#bar .seg button { color: var(--muted); background: none; }
 #bar .seg button[aria-pressed="true"] {
   color: rgb(var(--accent)); background: rgb(var(--accent) / .14);
   box-shadow: inset 0 0 0 1px rgb(var(--accent) / .4), 0 0 14px rgb(var(--accent) / .18);
 }
 
-/* Board tools. Same glass buttons; colors are small swatch dots. */
-#bar .sw { width: 34px; min-width: 34px; padding: 0; }
-#bar .sw i {
-  display: block; width: 17px; height: 17px; border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .25), 0 0 6px rgb(0 0 0 / .3);
-  transition: transform .12s ease, box-shadow .2s ease;
+/* Words on the buttons. The Color chip shows the current color; Next page is the one filled button; the Annotate Save and
+   Wipe marks buttons wear the mark color. */
+#bar .chipdot {
+  display: block; width: 17px; height: 17px; border-radius: 50%; flex: none; background: var(--c, #fff);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .3);
 }
-#bar .sw.active { background: none; box-shadow: none; }
-#bar .sw.active i { transform: scale(1.18); box-shadow: 0 0 0 2px rgb(var(--accent) / .9), 0 0 14px rgb(var(--accent) / .55); }
-#bar .sz { min-width: 38px; padding: 0 6px; }
-#bar .sz .dot { fill: currentColor; stroke: none; }
-#bar button.active { color: rgb(var(--accent)); background: rgb(var(--accent) / .13); box-shadow: inset 0 0 0 1px rgb(var(--accent) / .4); }
+#bar svg .f, .pop svg .f { fill: currentColor; stroke: none; }
+#bar button.active, #bar button.on { color: rgb(var(--accent)); background: rgb(var(--accent) / .13); box-shadow: inset 0 0 0 1px rgb(var(--accent) / .4); }
+#bar button.go { color: #fff; font-weight: 700; background: rgb(var(--accent)); box-shadow: none; }
+#bar button.go:active { background: rgb(var(--accent)); }
+#bar button.mark { color: #ffb3ad; background: rgb(255 69 58 / .2); box-shadow: inset 0 0 0 1px rgb(255 69 58 / .45); }
 #bar button:disabled { opacity: .35; pointer-events: none; }
+
+/* The menus under More, Color and Size: the toolbar's glass, hung under their button (app.js sets top and left). */
+.pop {
+  position: fixed; z-index: 11; box-sizing: border-box; padding: 10px;
+  max-width: calc(100vw - 20px); max-height: calc(100vh - 90px); overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
+  border-radius: 18px;
+  background: rgb(20 22 36 / .97); border: 1px solid var(--line);
+  box-shadow: 0 18px 50px rgb(0 0 0 / .6), inset 0 1px 0 rgb(255 255 255 / .06);
+  white-space: nowrap;
+}
+.pop[hidden] { display: none; }
+.pop h4 { margin: 2px 4px 8px; font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.pop .items { display: grid; grid-template-columns: repeat(2, 214px); gap: 8px; }
+.pop .items.one { grid-template-columns: 190px; }
+.pop .swatches { display: grid; grid-template-columns: repeat(4, 50px); gap: 8px; }
+.pop button {
+  appearance: none; -webkit-appearance: none; border: 0; margin: 0; font: inherit; font-size: 16px; color: var(--text);
+  height: 50px; padding: 0 14px; border-radius: 13px; background: rgb(255 255 255 / .06);
+  display: flex; align-items: center; justify-content: flex-start; gap: 10px;
+  touch-action: manipulation; cursor: pointer; position: relative;
+}
+.pop button:active { background: rgb(255 255 255 / .14); transform: scale(.97); }
+.pop button[hidden] { display: none; }
+.pop svg { width: 22px; height: 22px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.pop .item b { font-weight: 600; color: var(--muted); }
+.pop button.active { color: rgb(var(--accent)); background: rgb(var(--accent) / .14); box-shadow: inset 0 0 0 1px rgb(var(--accent) / .4); }
+.pop button:disabled { opacity: .35; pointer-events: none; }
+.pop .sw { width: 50px; padding: 0; justify-content: center; }
+.pop .sw i {
+  display: block; width: 26px; height: 26px; border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .25), 0 0 6px rgb(0 0 0 / .3);
+}
+.pop .sw.active { background: rgb(255 255 255 / .06); box-shadow: none; }
+.pop .sw.active i { box-shadow: 0 0 0 2px rgb(var(--accent) / .9), 0 0 14px rgb(var(--accent) / .55); }
+body:not([data-mode="board"]) #more-board, body[data-mode="board"] #more-mouse { display: none; }
+body.quiet #style { display: none; }
 
 /* Annotate (Mouse mode, window target): the marks sit over the picture, exactly on the active area. They snap with the
    area instead of gliding: they are redrawn for the new region at once. */
@@ -434,13 +445,12 @@ body.annotating .corner { border-color: #ff453a; filter: drop-shadow(0 0 7px #ff
   max-width: 80vw; padding: 10px 18px; border-radius: 14px;
   font-size: 13px; font-weight: 600; color: var(--text);
   background: var(--glass); border: 1px solid var(--line);
-  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
   box-shadow: 0 10px 34px rgb(0 0 0 / .45);
   opacity: 0; pointer-events: none;
   transition: opacity .25s ease, transform .25s ease;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-#toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+#toast.on { opacity: 1; transform: translateX(-50%) translateY(0); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 
 /* Text and sticky note editor: a real textarea over the board (Scribble and the keyboard both work), with Cancel and Done under it. */
 #editor { position: fixed; z-index: 14; }
@@ -465,36 +475,8 @@ body.annotating .corner { border-color: #ff453a; filter: drop-shadow(0 0 7px #ff
 #ed-bar #ed-done { color: #071318; background: rgb(var(--accent)); box-shadow: 0 0 20px rgb(var(--accent) / .4); }
 #ed-bar button:active { transform: scale(.96); }
 
-/* Narrow screens. Labels go first, then the board tools tighten, then below about 1600px (Next page and its buttons are in the bar too) the board tools drop to a second row. */
-@media (max-width: 1440px) {
-  body[data-mode="board"] #status-text,
-  body[data-mode="board"] #modes span { display: none; }
-}
-/* The board tools tighten below about 1260px (the one-row bar needs about 1250px at full size), so it still fits at 1180 and 1194. */
-@media (max-width: 1259px) {
-  #board-tools .tool { min-width: 40px; padding: 0 4px; }
-  #bar .sw { width: 30px; min-width: 30px; }
-  #bar .sw i { width: 16px; height: 16px; }
-  #bar .sz { min-width: 34px; }
-}
-@media (max-width: 900px) {
-  #modes span { display: none; }
-  #bar .seg button { min-width: 40px; padding: 0 5px; }
-  #modes + .sep { display: none; }
-}
-@media (max-width: 1599px) {
-  body[data-mode="board"] #bar {
-    flex-wrap: wrap; justify-content: center; row-gap: 3px; box-sizing: border-box;
-    width: calc(100vw - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));   /* a fixed box would shrink-wrap to half the screen */
-  }
-  body[data-mode="board"] #board-tools { order: 2; flex: 1 1 100%; justify-content: center; flex-wrap: wrap; row-gap: 2px; }
-  body[data-mode="board"] #tuck { order: 1; }
-  body[data-mode="board"] #modes + .sep { display: none; }
-}
-
 /* Next page: where the Pencil is in the pile, and the copy of the page that slides off to the left. */
-#pageno { padding: 0 8px; font-size: 13px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
-#bar [data-b="next"], #bar #annot-next { color: rgb(var(--accent)); }
+#pageno { display: inline-flex; align-items: center; height: 44px; padding: 0 10px; font-size: 15px; font-weight: 700; color: #c9cde0; font-variant-numeric: tabular-nums; }
 .slide { position: fixed; z-index: 3; pointer-events: none; border-radius: 4px; box-shadow: 0 8px 30px rgb(0 0 0 / .45); }
 
 /* board-core.js did not load: Mouse mode only. */

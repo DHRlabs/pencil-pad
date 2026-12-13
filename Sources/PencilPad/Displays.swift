@@ -125,8 +125,6 @@ final class Targets {
     private let choices = LatestRequest()
     /// A follow read is out on the Accessibility queue; no second one goes until it is back.
     private var followInFlight = false
-    /// Waiting for the read that is out (or about to go): told once its answer has been applied.
-    private var followWaiters: [@MainActor () -> Void] = []
     /// Told when a window target's resize, or its disappearance, changed what the page shows.
     var onFollowChange: (@MainActor () -> Void)?
     /// Told after every target choice (see `generation`), even one that picked what was already the target.
@@ -358,31 +356,36 @@ final class Targets {
     }
 
     /// The window server's frame for one window (no Accessibility call, so a hung app cannot stall it), or nil if it has none.
-    private static func serverFrame(of window: CGWindowID) -> CGRect? {
+    private static func serverFrame(of window: CGWindowID, visibleOwner: pid_t? = nil) -> CGRect? {
         let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]] ?? []
         guard let entry = list.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == window }),
               let bounds = entry[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        if let visibleOwner {
+            guard (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == visibleOwner,
+                  (entry[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true else { return nil }
+        }
         return CGRect(dictionaryRepresentation: bounds as CFDictionary)
     }
 
-    /// A fresh read of the window target's frame, for the first touch after a quiet spell. `done` runs once its answer has
-    /// been applied, or at once if there is nothing to read (not a window, a button held, an app that is not answering).
-    func refreshFrame(_ done: @escaping @MainActor () -> Void) {
-        followWaiters.append(done)
-        if followInFlight { return }  // the read already out will call it
-        followWindow(force: true)
-        if !followInFlight { flushFollowWaiters() }
-    }
-
-    private func flushFollowWaiters() {
-        let waiting = followWaiters
-        followWaiters = []
-        for done in waiting { done() }
+    /// A new click needs the visible window's current frame, even if a hover just arrived.
+    func refreshFrameForDown() -> Bool {
+        guard current.id == "window" else { return true }
+        guard let followed, let window = windowID, let rect = Self.serverFrame(of: window, visibleOwner: followed.pid),
+              rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite,
+              rect.width >= 1, rect.height >= 1 else {
+            followWindow(force: true)
+            return false
+        }
+        let old = current.rect
+        if rect != old {
+            current = Target(id: current.id, name: current.name, rect: rect, app: current.app)
+            if abs(rect.width - old.width) >= 2 || abs(rect.height - old.height) >= 2 { onFollowChange?() }
+        }
+        return true
     }
 
     private func applyFollow(_ rect: CGRect?, _ error: AXError, appRunning: Bool, serial: Int) {
         followInFlight = false
-        defer { flushFollowWaiters() }
         // Another window by now, or a button is held: this answer is dropped and the next read will do.
         guard serial == windowSerial, current.id == "window", pen.held == nil else { return }
         if let rect, rect.width >= 1, rect.height >= 1 {

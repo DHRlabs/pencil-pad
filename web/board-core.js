@@ -60,7 +60,7 @@ function loadImage(cache, k) {   // cache: id -> { el, state: 'loading' | 'ready
   e = { el, state: 'loading', done: null };
   e.done = new Promise((resolve) => {
     const settle = (state) => { e.state = state; resolve(); };
-    el.onload = () => (el.decode ? el.decode() : Promise.resolve()).catch(() => {}).then(() => settle('ready'));
+    el.onload = () => (el.decode ? el.decode() : Promise.resolve()).then(() => settle('ready'), () => settle('failed'));
     el.onerror = () => settle('failed');
   });
   cache.set(k, e);
@@ -68,13 +68,14 @@ function loadImage(cache, k) {   // cache: id -> { el, state: 'loading' | 'ready
   return e;
 }
 
-// Every image that has decoded, under everything else.
-function drawImages(ctx, w, h, board) {
+// Every image that has decoded, under everything else. With `rect` ([x0, y0, x1, y1] in pixels), only the images that reach it.
+function drawImages(ctx, w, h, board, rect) {
   ctx.save();
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   for (const it of board.items) {
     if (it.kind !== 'image') continue;
+    if (rect && !reaches(itemRect(it, w, h), rect)) continue;
     const e = board.image(it.img);
     if (e && e.state === 'ready') ctx.drawImage(e.el, it.x * w, it.y * h, it.w * w, it.h * h);
   }
@@ -204,6 +205,13 @@ function createBoard() {
   const undoStack = [], redoStack = [];
   let bg = 'dark', idSeq = 0;  // ids only ever grow, so an undone id is never reused
   let gen = 0;                 // bumps whenever anything already drawn changes (see createView)
+  const changes = [];          // the latest changes: { gen, items } (items: what changed; null: everything)
+  let floor = 0;               // the log does not hold changes at or below this gen
+  const touch = (items) => {
+    gen++;
+    changes.push({ gen, items });
+    if (changes.length > 64) floor = changes.shift().gen;
+  };
 
   const addItem = (s) => { items.push(s); byId.set(s.id, s); };
 
@@ -222,13 +230,13 @@ function createBoard() {
     }
   };
   const pushStep = (step) => { undoStack.push(step); redoStack.length = 0; };
-  // A finished item (shape, text, note): onto the board, one undo step, and the board redraws.
+  // A finished item (shape, text, note): onto the board, one undo step.
   const addAndPush = (n) => {
     addItem(n);
     if (n.id >= idSeq) idSeq = n.id + 1;
     pushStep({ k: 'add', s: n });
-    gen++;
   };
+  const stepItems = (st) => (st.k === 'add' ? [st.s] : st.items.map((it) => it.s));
 
   // Let go of decoded images that are neither on the board nor in its undo or redo history, so a long
   // session does not hold dozens of decoded 4K pictures. Runs on reset and clear. (The picture stays on
@@ -259,16 +267,16 @@ function createBoard() {
     switch (m.op) {
       case 'reset':
         items.length = 0; byId.clear(); bg = 'dark'; idSeq = 0;
-        undoStack.length = 0; redoStack.length = 0; gen++;
+        undoStack.length = 0; redoStack.length = 0; touch(null);
         if (!m.keepImages) pruneImages();   // (rebase keeps them: it puts the same ones straight back, then prunes)
         break;
       case 'next':   // the next page: an empty board and a fresh history, the background stays
         items.length = 0; byId.clear(); idSeq = 0;
-        undoStack.length = 0; redoStack.length = 0; gen++;
+        undoStack.length = 0; redoStack.length = 0; touch(null);
         pruneImages();
         break;
       case 'bg':
-        if (BGS.includes(m.bg) && m.bg !== bg) { bg = m.bg; gen++; }
+        if (BGS.includes(m.bg) && m.bg !== bg) { bg = m.bg; touch(null); }
         break;
       case 'begin': {
         const pts = sanitizePts(m.pts);
@@ -276,7 +284,7 @@ function createBoard() {
         if (s) {   // a repeated begin just continues the stroke (an id that is not a stroke is left alone)
           if (s.kind !== 'stroke') break;
           s.pts.push(...pts);
-          if (s.ended) gen++;
+          if (s.ended) touch([s]);
           break;
         }
         const n = {
@@ -302,8 +310,8 @@ function createBoard() {
         addItem(n);
         if (n.id >= idSeq) idSeq = n.id + 1;
         pushStep({ k: 'add', s: n });
-        gen++;
-        loadImage(images, n.img).done.then(() => { gen++; if (board.onImage) board.onImage(); });
+        touch([n]);
+        loadImage(images, n.img).done.then(() => { touch([n]); if (board.onImage) board.onImage(); });
         break;
       }
       case 'shape': {   // a line, arrow, rectangle or ellipse from corner (x0, y0) to corner (x1, y1); one undo step
@@ -338,7 +346,7 @@ function createBoard() {
         const pts = sanitizePts(m.pts);
         if (s && s.kind === 'stroke' && pts.length) {
           s.pts.push(...pts);
-          if (s.ended) gen++;
+          if (s.ended) touch([s]);
         }
         break;
       }
@@ -350,27 +358,28 @@ function createBoard() {
       case 'erase': {
         const ids = (Array.isArray(m.ids) ? m.ids : []).filter((id) => byId.has(id));
         if (!ids.length) break;
-        pushStep({ k: 'erase', items: removeIds(ids) });
-        gen++;
+        const gone = removeIds(ids);
+        pushStep({ k: 'erase', items: gone });
+        touch(gone.map((g) => g.s));
         break;
       }
       case 'clear': {
         if (!items.length) break;
         pushStep({ k: 'erase', items: items.map((s, i) => ({ s, i })) });
-        items.length = 0; byId.clear(); gen++;
+        items.length = 0; byId.clear(); touch(null);
         pruneImages();
         break;
       }
       case 'undo': {
         const st = undoStack.pop();
         if (!st) break;
-        stepUndo(st); redoStack.push(st); gen++;
+        stepUndo(st); redoStack.push(st); touch(stepItems(st));
         break;
       }
       case 'redo': {
         const st = redoStack.pop();
         if (!st) break;
-        stepDo(st); undoStack.push(st); gen++;
+        stepDo(st); undoStack.push(st); touch(stepItems(st));
         break;
       }
     }
@@ -413,6 +422,17 @@ function createBoard() {
     get bg() { return bg; },
     get items() { return items; },
     get gen() { return gen; },
+    // What changed after `since` (a gen the caller has drawn): the items, or null when that is not known (everything).
+    changedSince(since) {
+      if (since < floor) return null;
+      const out = [];
+      for (const c of changes) {
+        if (c.gen <= since) continue;
+        if (!c.items) return null;
+        out.push(...c.items);
+      }
+      return out;
+    },
     // Set by the page: called after a pasted image finishes loading, so it can redraw.
     onImage: null,
     // The cache entry for image `k` ({ el, state }), or undefined if it was never asked for or was dropped.
@@ -422,11 +442,12 @@ function createBoard() {
     nextId: () => idSeq,
     apply,
     toOps,
-    // Resolves once every image on the board has loaded or failed to; a missing file never blocks it.
+    // Wait for the current pictures to settle and report whether all of them loaded.
     async imagesReady() {
       for (;;) {
-        const waiting = items.filter((it) => it.kind === 'image').map((it) => loadImage(images, it.img)).filter((e) => e.state === 'loading');
-        if (!waiting.length) return;
+        const pictures = items.filter((it) => it.kind === 'image').map((it) => loadImage(images, it.img));
+        const waiting = pictures.filter((e) => e.state === 'loading');
+        if (!waiting.length) return pictures.every((e) => e.state === 'ready');
         await Promise.all(waiting.map((e) => e.done));
       }
     },
@@ -488,15 +509,16 @@ function inkOn(color, bg) {
 
 // Pen width at every point: a causal smoothing of the pressure curve, so the width never jumps and
 // an earlier part of a growing stroke never changes when later points arrive.
-function penWidths(pts, base) {
-  const out = new Array(pts.length);
-  let w = 0;
-  for (let i = 0; i < pts.length; i++) {
+function penWidths(pts, base, state = { values: [], pressureWidth: 0 }) {
+  const out = state.values;
+  let w = state.pressureWidth;
+  for (let i = out.length; i < pts.length; i++) {
     const p = pts[i][2] > 0 ? pts[i][2] : 0.5;
     const target = base * (0.22 + 0.78 * Math.pow(p, 0.6));
     w = i ? w + 0.35 * (target - w) : target;
     out[i] = Math.max(0.8, w);
   }
+  state.pressureWidth = w;
   return out;
 }
 
@@ -506,35 +528,46 @@ function penWidths(pts, base) {
 function drawStroke(ctx, w, h, s, bg) {
   const pts = s.pts, n = pts.length;
   if (!n) return;
+  if (s.tool !== 'marker') { drawPen(ctx, w, h, s, bg, 0, n - 1); return; }
   const color = inkOn(s.color, bg);
-  const marker = s.tool === 'marker';
-  const base = Math.max(1, s.size * w * (marker ? 2.2 : 1));
+  const base = Math.max(1, s.size * w * 2.2);
   const X = (i) => pts[i][0] * w, Y = (i) => pts[i][1] * h;
   const mx = (i) => (X(i) + X(i + 1)) / 2, my = (i) => (Y(i) + Y(i + 1)) / 2;   // midpoint of i, i+1
   ctx.save();
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
   ctx.lineJoin = 'round';
-  if (marker) {
-    ctx.globalAlpha = 0.35;
-    ctx.globalCompositeOperation = isLight(bg) ? 'multiply' : 'screen';
-    ctx.lineCap = 'butt';
-    ctx.lineWidth = base;
-    ctx.beginPath();
-    if (n === 1) {
-      ctx.arc(X(0), Y(0), base / 2, 0, TAU);
-      ctx.fill();
-    } else {
-      ctx.moveTo(X(0), Y(0));
-      for (let i = 1; i < n - 1; i++) ctx.quadraticCurveTo(X(i), Y(i), mx(i), my(i));
-      ctx.lineTo(X(n - 1), Y(n - 1));
-      ctx.stroke();
-    }
-    ctx.restore();
-    return;
+  ctx.globalAlpha = 0.35;
+  ctx.globalCompositeOperation = isLight(bg) ? 'multiply' : 'screen';
+  ctx.lineCap = 'butt';
+  ctx.lineWidth = base;
+  ctx.beginPath();
+  if (n === 1) {
+    ctx.arc(X(0), Y(0), base / 2, 0, TAU);
+    ctx.fill();
+  } else {
+    ctx.moveTo(X(0), Y(0));
+    for (let i = 1; i < n - 1; i++) ctx.quadraticCurveTo(X(i), Y(i), mx(i), my(i));
+    ctx.lineTo(X(n - 1), Y(n - 1));
+    ctx.stroke();
   }
+  ctx.restore();
+}
+
+// A pen stroke is a row of pieces, each with round caps and the width following pressure. Piece 0 leads in to the first
+// midpoint, piece i (1 to n - 2) curves through point i between the midpoints around it, the last piece tails to the last point.
+// Pieces 0 to n - 2 never change once the points up to n - 1 exist; only the tail does when a point arrives. A stroke of one
+// point is a dot and one of two points is a single line. Draws pieces `from` to `to`.
+function drawPen(ctx, w, h, s, bg, from, to, sw = penWidths(s.pts, Math.max(1, s.size * w))) {
+  const pts = s.pts, n = pts.length;
+  const color = inkOn(s.color, bg);
+  const X = (i) => pts[i][0] * w, Y = (i) => pts[i][1] * h;
+  const mx = (i) => (X(i) + X(i + 1)) / 2, my = (i) => (Y(i) + Y(i + 1)) / 2;   // midpoint of i, i+1
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  const sw = penWidths(pts, base);
   if (n === 1) {
     ctx.beginPath();
     ctx.arc(X(0), Y(0), sw[0] / 2, 0, TAU);
@@ -550,9 +583,11 @@ function drawStroke(ctx, w, h, s, bg) {
     if (n === 2) {
       piece((sw[0] + sw[1]) / 2, X(0), Y(0), null, 0, X(1), Y(1));
     } else {
-      piece(sw[0], X(0), Y(0), null, 0, mx(0), my(0));                                  // lead-in to the first midpoint
-      for (let i = 1; i < n - 1; i++) piece(sw[i], mx(i - 1), my(i - 1), X(i), Y(i), mx(i), my(i));
-      piece(sw[n - 1], mx(n - 2), my(n - 2), null, 0, X(n - 1), Y(n - 1));            // tail to the last point
+      for (let i = from; i <= to; i++) {
+        if (i === 0) piece(sw[0], X(0), Y(0), null, 0, mx(0), my(0));                                    // lead-in to the first midpoint
+        else if (i < n - 1) piece(sw[i], mx(i - 1), my(i - 1), X(i), Y(i), mx(i), my(i));
+        else piece(sw[n - 1], mx(n - 2), my(n - 2), null, 0, X(n - 1), Y(n - 1));                         // tail to the last point
+      }
     }
   }
   ctx.restore();
@@ -694,26 +729,128 @@ function renderInk(board, ctx, w, h) {
   for (const s of board.items) drawItem(ctx, w, h, s, 'ink');
 }
 
+// Where an item can put pixels on a w by h canvas: [x0, y0, x1, y1], padded past its geometry by what it draws beyond it (line
+// width, an arrow head, a note's shadow, a letter's overshoot), so what is drawn outside this box is never anything.
+function itemRect(it, w, h) {
+  let x0, y0, x1, y1, pad;
+  if (it.kind === 'stroke') {
+    if (!it.pts.length) return [0, 0, 0, 0];
+    if (!it.bb || it.bbn !== it.pts.length) {   // the points' bounds, kept until the stroke grows
+      let a = 1, b = 1, c = 0, d = 0;
+      for (const p of it.pts) { if (p[0] < a) a = p[0]; if (p[0] > c) c = p[0]; if (p[1] < b) b = p[1]; if (p[1] > d) d = p[1]; }
+      it.bb = [a, b, c, d]; it.bbn = it.pts.length;
+    }
+    [x0, y0, x1, y1] = it.bb;
+    x0 *= w; x1 *= w; y0 *= h; y1 *= h;
+    pad = Math.max(1, it.size * w * (it.tool === 'marker' ? 2.2 : 1)) / 2 + 3;
+  } else if (it.kind === 'shape') {
+    x0 = Math.min(it.x0, it.x1) * w; x1 = Math.max(it.x0, it.x1) * w; y0 = Math.min(it.y0, it.y1) * h; y1 = Math.max(it.y0, it.y1) * h;
+    const lw = Math.max(1, it.size * w);
+    pad = it.shape === 'arrow' ? Math.max(lw * 4.5, w * 0.012) * 1.2 + lw : lw / 2 + 3;
+  } else if (it.kind === 'text') {
+    const b = textBox(it);
+    x0 = it.x * w; y0 = it.y * h; x1 = x0 + b.w * h; y1 = y0 + b.h * h;
+    pad = it.size * h * 0.5 + 4;
+  } else {   // a note, an image
+    x0 = it.x * w; y0 = it.y * h; x1 = x0 + it.w * w; y1 = y0 + it.h * h;
+    pad = it.kind === 'note' ? h * 0.05 + 3 : 2;
+  }
+  return [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
+}
+const reaches = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+
 // The same picture, cheaper, for a canvas that redraws as strokes arrive. Background, images and
-// finished strokes live in a cached layer that is rebuilt only when something already drawn changes
-// (undo, redo, erase, clear, background, reset, resize, an image added or finished loading); the
-// stroke being drawn goes on top each frame.
-// The output is pixel-identical to render().
+// finished strokes live in a cached layer. What changes in it (undo, redo, erase, an image arriving) is redrawn only inside the
+// box those items cover; the whole layer is rebuilt for a new background, a reset, a clear or a resize. The open pen stroke keeps
+// its finished pieces on a layer of its own, so each frame draws only what the new points added; any other open item goes on top
+// each frame. The output is pixel-identical to render() once a stroke has ended.
 function createView() {
-  let base = null, bctx = null, bw = 0, bh = 0, gen = -1, bg = '', baked = 0;
+  let base = null, bctx = null, bw = 0, bh = 0, seen = -1, bg = '', baked = 0, done = new WeakSet();
+  let live = null, liveCv = null;   // the open pen stroke: { item, ctx, w, h, bg, drawn } (pieces 0 to drawn - 1 are on the layer)
+
+  function rebuild(board, list, w, h, changed) {
+    let j = 0;
+    while (j < list.length && list[j].ended) j++;
+    let box = null;
+    if (changed && board.bg === bg) {
+      box = [Infinity, Infinity, -Infinity, -Infinity];
+      const add = (it) => { const r = itemRect(it, w, h); box = [Math.min(box[0], r[0]), Math.min(box[1], r[1]), Math.max(box[2], r[2]), Math.max(box[3], r[3])]; };
+      for (const it of changed) add(it);
+      for (let i = 0; i < j; i++) if (!done.has(list[i])) add(list[i]);   // finished since the last draw, not on the layer yet
+      for (let i = j; i < list.length; i++) if (done.has(list[i])) { box = null; break; }
+      if (box && box[0] === Infinity) box = [0, 0, 0, 0];   // nothing on the layer changed
+    }
+    let R = box && [Math.max(0, Math.floor(box[0])), Math.max(0, Math.floor(box[1])), Math.min(w, Math.ceil(box[2])), Math.min(h, Math.ceil(box[3]))];
+    if (R) {
+      // The region grows until it holds every item it touches whole: a path drawn under a clip is rasterized a little differently
+      // from the same path drawn whole, so only items that lie entirely inside the region are redrawn there.
+      const rs = [];
+      for (let i = 0; i < j; i++) { const r = itemRect(list[i], w, h); rs.push([Math.max(0, r[0]), Math.max(0, r[1]), Math.min(w, r[2]), Math.min(h, r[3])]); }
+      for (let grew = true, pass = 0; grew && R; pass++) {
+        grew = false;
+        for (const r of rs) {
+          if (r[2] > r[0] && r[3] > r[1] && reaches(r, R) && (r[0] < R[0] || r[1] < R[1] || r[2] > R[2] || r[3] > R[3])) {
+            R = [Math.min(R[0], Math.floor(r[0])), Math.min(R[1], Math.floor(r[1])), Math.max(R[2], Math.ceil(r[2])), Math.max(R[3], Math.ceil(r[3]))];
+            grew = true;
+          }
+        }
+        if (grew && (pass >= 64 || (R[2] - R[0]) * (R[3] - R[1]) > 0.5 * w * h)) R = null;   // a region that big is not worth it
+      }
+    }
+    if (!R || (R[2] - R[0]) * (R[3] - R[1]) > 0.5 * w * h) {
+      drawBG(bctx, w, h, board.bg);
+      drawImages(bctx, w, h, board);
+      done = new WeakSet(); baked = 0;
+      return;
+    }
+    if (R[2] > R[0] && R[3] > R[1]) {
+      bctx.save();
+      bctx.beginPath();
+      bctx.rect(R[0], R[1], R[2] - R[0], R[3] - R[1]);
+      bctx.clip();
+      drawBG(bctx, w, h, board.bg);
+      drawImages(bctx, w, h, board, R);
+      for (let i = 0; i < j; i++) if (reaches(itemRect(list[i], w, h), R)) drawItem(bctx, w, h, list[i], board.bg);
+      bctx.restore();
+    }
+    for (let i = 0; i < j; i++) done.add(list[i]);
+    baked = j;
+  }
+
+  // The open pen stroke: its pieces that can no longer change go on the layer once; the tail is drawn each frame.
+  function drawLive(ctx, w, h, it, b) {
+    const n = it.pts.length;
+    if (n < 3) { drawItem(ctx, w, h, it, b); return; }
+    if (!live || live.item !== it || live.w !== w || live.h !== h || live.bg !== b || live.drawn > n - 1) {
+      if (!liveCv) liveCv = document.createElement('canvas');
+      liveCv.width = w; liveCv.height = h;   // sizing clears it
+      live = { item: it, ctx: liveCv.getContext('2d'), w, h, bg: b, drawn: 0, widths: { values: [], pressureWidth: 0 } };
+    }
+    const sw = penWidths(it.pts, Math.max(1, it.size * w), live.widths);
+    if (live.drawn < n - 1) { drawPen(live.ctx, w, h, it, b, live.drawn, n - 2, sw); live.drawn = n - 1; }
+    ctx.drawImage(liveCv, 0, 0);
+    drawPen(ctx, w, h, it, b, n - 1, n - 1, sw);
+  }
+
   return {
     draw(board, ctx, w, h) {
       if (!base) { base = document.createElement('canvas'); bctx = base.getContext('2d'); }
-      if (bw !== w || bh !== h) { base.width = bw = w; base.height = bh = h; gen = -1; }
-      if (gen !== board.gen || bg !== board.bg) {
-        drawBG(bctx, w, h, board.bg);
-        drawImages(bctx, w, h, board);
-        gen = board.gen; bg = board.bg; baked = 0;
-      }
       const list = board.items;
-      while (baked < list.length && list[baked].ended) drawItem(bctx, w, h, list[baked++], board.bg);
+      let all = false;
+      if (bw !== w || bh !== h) { base.width = bw = w; base.height = bh = h; all = true; }
+      if (all || seen !== board.gen || bg !== board.bg) {
+        rebuild(board, list, w, h, all || seen < 0 ? null : board.changedSince(seen));
+        seen = board.gen; bg = board.bg;
+      }
+      while (baked < list.length && list[baked].ended) { drawItem(bctx, w, h, list[baked], board.bg); done.add(list[baked++]); }
       ctx.drawImage(base, 0, 0);
-      for (let i = baked; i < list.length; i++) drawItem(ctx, w, h, list[i], board.bg);
+      let usedLive = false;
+      for (let i = baked; i < list.length; i++) {
+        const it = list[i];
+        if (!usedLive && it.kind === 'stroke' && it.tool !== 'marker') { usedLive = true; drawLive(ctx, w, h, it, board.bg); }
+        else drawItem(ctx, w, h, it, board.bg);
+      }
+      if (live && !usedLive) { liveCv.width = liveCv.height = 0; live = null; }
     },
   };
 }
