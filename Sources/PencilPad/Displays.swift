@@ -280,14 +280,16 @@ final class Targets {
             return
         }
         AXWindows.queue.async { [weak self] in
+            // Everything the pick needs to be accepted is read first. A pick that will be refused unhides, raises and
+            // activates nothing. A hidden app's windows still answer position and size, so no unhide is needed to read them.
             let windowID = live() ? AXWindows.windowID(info.element) : nil
-            let codes = windowID.map { _ in
+            let target = windowID != nil && live() ? AXWindows.windowTarget(info.element, app: info.app) : nil
+            let codes = target.flatMap { _ -> (frontmost: AXError, raised: AXError, main: AXError)? in
                 if let running = NSRunningApplication(processIdentifier: info.pid), running.isHidden, live() {
                     running.unhide()
                 }
                 return AXWindows.raise(info, isCurrent: live)
             }
-            let target = windowID != nil && live() ? AXWindows.windowTarget(info.element, app: info.app) : nil
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { done(.unavailable); return }
@@ -296,14 +298,14 @@ final class Targets {
                         done(.unavailable)
                         return
                     }
-                    guard let windowID, let codes else {
+                    guard let windowID else {
                         log.error("target window: no window id for \(info.app, privacy: .public); keeping previous target")
                         done(.missingWindowID)
                         return
                     }
+                    guard let target, let codes else { done(.unavailable); return }  // nothing was raised or activated
                     let activated = NSRunningApplication(processIdentifier: info.pid)?.activate() ?? false
                     log.notice("pick \(n): \(info.app, privacy: .public) frontmost \(codes.frontmost.rawValue) raise \(codes.raised.rawValue) main \(codes.main.rawValue) activate \(activated)")
-                    guard let target else { done(.unavailable); return }
                     if windowID == self.windowID { done(.selected); return }  // already the target window
                     self.current = target
                     self.follow(info.element, info.pid, windowID: windowID)
