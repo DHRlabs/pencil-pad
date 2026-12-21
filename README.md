@@ -6,7 +6,7 @@
 
 **Your iPad and Apple Pencil, working as a drawing tablet for your Mac.**
 
-PencilPad turns an iPad and an Apple Pencil into a pen tablet for your Mac over your local network. There is nothing to install on the iPad. The Mac app serves a web page, you open it in Safari and add it to the Home Screen, and the Pencil starts driving the cursor.
+PencilPad turns an iPad and an Apple Pencil into a pen tablet for your Mac. Open the Mac's web page in Safari and add it to the Home Screen, or build the native iPad app from this repository.
 
 Everything runs on your own network. Nothing loads from the internet while you use it.
 
@@ -75,8 +75,8 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 ## Features
 
 - Works over the local network only, with nothing loading from the internet.
-- No app to install on the iPad. It is a web page you add to the Home Screen.
-- A secure link with a token pairs the iPad. No input is accepted until the page proves that token.
+- No app needed on the iPad: the page runs in Safari from the Home Screen, or use the native iPad app.
+- A link with a token pairs the iPad. The Mac accepts input after the client proves it has that token.
 - Pencil only for the cursor, so a resting palm does nothing.
 - Mouse mode and Board mode, picked on the iPad.
 - Board window made for sharing in a video call.
@@ -86,6 +86,19 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 - Next page in Board mode: keep every page you draw during a call, then save them all at once as PNGs and one PDF.
 - Undo, Redo, and Escape buttons send those keys to the Mac (Redo and Escape are under More).
 - Menu bar app with no Dock icon. It opens at login once it is installed in Applications.
+
+## The iPad app
+
+The native iPad app (`ios/`) connects to a Mac build from this checkout. It shares the web client's Mouse, Board, and Annotate commands and uses a challenge response for WebSocket pairing.
+
+- Needs iPadOS 17 or later, an iPad from the [supported list](#supported-ipads-and-pencils) that runs it, and the PencilPad Mac app. The page still works on iPads that stop at iPadOS 16.
+- Uses Bonjour to find the Mac on shared Wi-Fi or Apple's direct iPad-to-Mac link. To pair, choose **Copy iPad link** in the Mac menu, then tap **Paste** in the app.
+- Includes Mouse mode, Aim, Zoom, the window picker, Show, Annotate, and Board with Next page and Save all.
+- The Board keeps working with no Mac: **Try the Board without a Mac** on the first screen opens it, and a finger draws there too. Copy, Save, Paste and Mouse mode need the Mac.
+- The board and the page pile are kept on the iPad in the app's own storage.
+- Uses Apple frameworks only, and loads nothing from the internet. The Mac's pasted pictures are fetched over the local network.
+
+Open `ios/PencilPad.xcodeproj` in Xcode and build the `PencilPad` scheme for the iOS Simulator. For a device build, select your signing team locally. See the [App Store submission guide](docs/APP_STORE.md) and [privacy policy](docs/PRIVACY.md).
 
 ## Install
 
@@ -116,7 +129,7 @@ The Mac app serves the iPad page over HTTP on port 8710 and takes Pencil input o
 
 - macOS 15 or later.
 - Accessibility is needed for cursor control. Screen Recording is needed for Show.
-- The iPad and the Mac have to be on the same local network.
+- The Safari page needs the iPad and Mac on the same local network. The native app also supports Apple's direct link.
 - Pasted board images are stored on the Mac, not on the iPad.
 - The board is saved on the iPad, so reloading the page keeps your drawing.
 
