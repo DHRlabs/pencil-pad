@@ -253,9 +253,7 @@ export function start({ canvas, queue }) {
     if (q) { cur = null; run(false); } else run(styled);
   }
 
-  function clear() { strokes = []; glints = []; cur = null; dirty = true; wake(); }
-
   addEventListener('resize', resize);
   resize();
-  return { setStyle, setQuiet, clear };
+  return { setStyle, setQuiet };
 }

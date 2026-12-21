@@ -106,8 +106,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func pickWindow() {
-        targets.selectFrontWindow { [weak self] ok in
-            if ok { self?.socket.pushTarget() }
+        targets.selectFrontWindow { [weak self] choice in
+            if choice != .unavailable { self?.socket.pushTarget(why: choice.why) }
         }
     }
 

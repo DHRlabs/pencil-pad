@@ -60,19 +60,28 @@
     draw();
   }
 
+  // One ink or bg message, exactly as the Mac received it from the page.
+  function one(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.t === 'board' && msg.op !== 'bg') return;   // open, close, copy, save, state are not board content
+    if (msg.t === 'ink' && msg.op === 'next') slideOff();   // the page just drawn slides off to the left, then the board is empty
+    board.apply(msg);
+  }
+
   window.PencilBoard = {
-    // One ink or bg message, exactly as the Mac received it from the page.
     apply(msg) {
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.t === 'board' && msg.op !== 'bg') return;   // open, close, copy, save, state are not board content
-      if (msg.t === 'ink' && msg.op === 'next') slideOff();   // the page just drawn slides off to the left, then the board is empty
-      board.apply(msg);
+      one(msg);
       schedule();
     },
-    // The whole board as a PNG data URL at 3840x2160, for copy and save on the Mac. It waits until every
-    // pasted image on the board has decoded (one that cannot be loaded counts as done and is left out).
+    // Messages that arrived together, in order. A failure asks the Mac to reload and request a replay.
+    applyAll(list) {
+      if (!Array.isArray(list)) return;
+      for (const msg of list) one(msg);
+      schedule();
+    },
+    // The whole board as a PNG data URL at 3840x2160, or missing-picture if a pasted image cannot be read.
     async png() {
-      await board.imagesReady();
+      if (!await board.imagesReady()) return 'missing-picture';
       const off = document.createElement('canvas');
       off.width = 3840; off.height = 2160;
       render(board, off.getContext('2d'), 3840, 2160);
@@ -82,7 +91,7 @@
     async pngOf(ops) {
       const own = createBoard();
       for (const o of Array.isArray(ops) ? ops : []) own.apply(o);
-      await own.imagesReady();
+      if (!await own.imagesReady()) return 'missing-picture';
       const off = document.createElement('canvas');
       off.width = 3840; off.height = 2160;
       render(own, off.getContext('2d'), 3840, 2160);

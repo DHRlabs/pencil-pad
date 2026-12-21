@@ -37,7 +37,7 @@ const queue = { buf: new Float64Array(Q_CAP * Q_STRIDE), cap: Q_CAP, stride: Q_S
 const $ = (id) => document.getElementById(id);
 const body = document.body;
 const surface = $('surface'), bar = $('bar'), frame = $('area'), areaLabel = $('area-label');
-const targetsEl = $('targets'), statusText = $('status-text'), rclickBtn = $('rclick');
+const statusEl = $('status'), rclickBtn = $('rclick'), winChip = $('winchip'), screenNextBtn = $('screen-next');
 const styleBtn = $('style'), styleName = $('style-name'), fsBtn = $('fs'), insetsEl = $('insets');
 const aimBtn = $('aim'), aimName = $('aim-name'), winMenu = $('winmenu');
 const zoomBtn = $('zoom'), hudLevel = $('hud-level'), miniEl = $('minimap'), miniBox = miniEl.firstElementChild;
@@ -140,6 +140,7 @@ function fit() {
   placeMarks();
   placeProj();
   placeWinMenu();
+  placePops();
   if (editing) { layoutEditor(); keepEditorVisible(); }   // rotation or a toolbar wrap moved the board: the editor follows it
   queueRegion();
 }
@@ -166,7 +167,7 @@ function notePressure(p) {
 
 function sendDown(X, Y, p) {   // X, Y: 0 to 1 of the target
   const b = ui.rightArmed ? 'right' : 'left';
-  send(`{"t":"down","x":${X},"y":${Y},"p":${p},"tx":${tx},"ty":${ty},"b":"${b}"}`);
+  send(JSON.stringify({ t: 'down', x: X, y: Y, p, tx, ty, b, gen: target?.gen }));
   stroke = true; lastX = X; lastY = Y;
   if (ui.rightArmed) setRight(false);   // only a real down uses up the right-click
 }
@@ -191,7 +192,7 @@ function flushAim() {
 
 function onDown(e) {
   // fingers zooming: the Pencil does nothing to the Mac; while text is being typed the Pencil does not draw
-  if (e.pointerType !== 'pen' || penId !== -1 || zoomPtrs.size || editing) return;
+  if (e.pointerType !== 'pen' || penId !== -1 || zoomPtrs.size || editing || pileBusy) return;
   const x = e.clientX, y = e.clientY;
   if (!inArea(x, y)) return;
   penId = e.pointerId; hoverStart = 0; hoverCount = 0;
@@ -328,7 +329,8 @@ addEventListener('pageshow', (e) => { if (e.persisted && !halted) { backoff = 50
 
 function setConn(state, text) {
   body.dataset.conn = state;
-  statusText.textContent = text;
+  statusEl.title = text;
+  statusEl.setAttribute('aria-label', text);
 }
 
 function connect() {
@@ -394,16 +396,15 @@ function onMessage(data) {
       annotReady = false; bumpRev();   // the Mac's marks are on their way; so is a picture, asked for again below
       screens = Array.isArray(m.screens) ? m.screens : [];
       setConn('live', 'Connected');
-      renderTargets();
       setTarget(m.target || screens.find((s) => s.main) || screens[0] || null);
       break;
     case 'screens':
       screens = Array.isArray(m.screens) ? m.screens : [];
-      renderTargets();
       markTarget();
       break;
     case 'target':
       setTarget(m.target);
+      if (m.why) toast(m.why);
       break;
     case 'windows':
       showWindows(m.list);
@@ -432,52 +433,21 @@ function shortName(s) {
   return /built-?in|color lcd/i.test(s.name || '') ? 'Laptop' : (s.name || 'Screen');
 }
 
-let winChip = null;   // the Window chip, rebuilt with the others
-
-function renderTargets() {
-  targetsEl.textContent = '';
-  winChip = null;
-  const seen = {};
-  const add = (label, id, title) => {
-    const n = (seen[label] = (seen[label] || 0) + 1);
-    const b = document.createElement('button');
-    b.type = 'button'; b.className = 'chip'; b.dataset.id = id; b.title = title;
-    const span = document.createElement('span');
-    span.textContent = n > 1 ? `${label} ${n}` : label;
-    b.append(span);
-    if (id === 'window') {
-      winChip = b;
-      b.setAttribute('aria-haspopup', 'menu');
-      const caret = document.createElement('i');
-      caret.className = 'caret';
-      b.append(caret);
-    }
-    targetsEl.append(b);
-  };
-  for (const s of screens) add(shortName(s), s.id, `${s.name} · ${s.w}×${s.h}`);
-  add('Window', 'window', "The Mac's front window");
-  markTarget();
-}
-
 function activeTargetId() {
   if (!target) return null;
   return screens.some((s) => s.id === target.id) ? target.id : 'window';
 }
 
 function markTarget() {
-  const id = activeTargetId();
-  for (const b of targetsEl.children) {
-    b.classList.toggle('active', b.dataset.id === id);
-    b.classList.remove('pending');
-  }
-  if (id !== 'window') closeWinMenu();
-  if (winChip) {
-    // A window target shows its app on the chip; a second tap on it chooses another window.
-    winChip.firstChild.textContent = id === 'window' && target.app ? target.app : 'Window';
-    winChip.title = id === 'window' ? `${target.name}. Tap to choose another window` : "The Mac's front window";
-    if (id === 'window') winChip.setAttribute('aria-expanded', String(!winMenu.hidden));
-    else winChip.removeAttribute('aria-expanded');
-  }
+  const id = activeTargetId(), isWin = id === 'window';
+  winChip.classList.toggle('active', isWin);
+  winChip.classList.remove('pending');
+  if (!isWin) closeWinMenu();
+  // A window target shows its app on the chip; a second tap on it chooses another window.
+  winChip.querySelector('span').textContent = isWin && target.app ? target.app : 'Window';
+  winChip.title = isWin ? `${target.name}. Tap to choose another window` : "The Mac's front window";
+  if (isWin) winChip.setAttribute('aria-expanded', String(!winMenu.hidden));
+  else winChip.removeAttribute('aria-expanded');
 }
 
 function targetLabel() {
@@ -501,17 +471,25 @@ function setTarget(t) {
   if (kindChanged) { showOn = showPref(showKind(t)); if (!showOn) clearProj(); updateShowUI(); }   // a window starts showing by itself
   markTarget();
   if (newChoice && hadMarks) toast('Marks cleared: the target changed');
+  if (newChoice && annotClearing) finishAnnotClear(false);
   annotUI();
   fit();
 }
 
-targetsEl.addEventListener('click', (e) => {
-  const b = e.target.closest('.chip');
-  if (!b || !ready) return;
-  if (b === winChip && activeTargetId() === 'window') { toggleWinMenu(); return; }   // second tap: which window?
+winChip.addEventListener('click', () => {
+  if (!ready) return;
+  if (activeTargetId() === 'window') { toggleWinMenu(); return; }   // second tap: which window?
   closeWinMenu();
-  send(`{"t":"target","id":${JSON.stringify(b.dataset.id)}}`);
-  if (!b.classList.contains('active')) b.classList.add('pending');
+  send('{"t":"target","id":"window"}');
+  winChip.classList.add('pending');
+});
+
+// Other screen: the next screen after the current one (the first, when a window is the target).
+screenNextBtn.addEventListener('click', () => {
+  if (!ready || !screens.length) return;
+  const at = screens.findIndex((x) => x.id === (target && target.id));
+  closeWinMenu();
+  send(`{"t":"target","id":${JSON.stringify(screens[(at + 1) % screens.length].id)}}`);
 });
 
 // ---------- Window picker ----------
@@ -579,13 +557,47 @@ winMenu.addEventListener('click', (e) => {
   closeWinMenu();
 });
 
-// An outside tap closes the list. A Pencil down on the drawing surface that only dismisses it is swallowed,
-// so closing the list never clicks on the Mac.
+// An outside tap closes the list and any open menu (More, Color, Size). A Pencil down on the drawing surface that only
+// dismisses one is swallowed, so closing a menu never clicks on the Mac or leaves a mark.
 document.addEventListener('pointerdown', (e) => {
-  if (winMenu.hidden || winMenu.contains(e.target) || (winChip && winChip.contains(e.target))) return;
-  closeWinMenu();
-  if (e.target === surface) { e.stopPropagation(); e.preventDefault(); }
+  const t = e.target;
+  const closeWin = !winMenu.hidden && !winMenu.contains(t) && !winChip.contains(t);
+  const closePop = popOpen !== '' && !pops[popOpen].contains(t) && !popBtns[popOpen].contains(t);
+  if (closeWin) closeWinMenu();
+  if (closePop) closePops();
+  if ((closeWin || closePop) && t === surface) { e.stopPropagation(); e.preventDefault(); }
 }, true);
+
+// ---------- Menus under the toolbar (More, Color, Size) ----------
+
+const pops = { more: $('more'), color: $('pop-color'), size: $('pop-size') };
+const popBtns = { more: $('more-btn'), color: $('color-chip'), size: $('size-chip') };
+let popOpen = '';
+
+function closePops() {
+  if (!popOpen) return;
+  pops[popOpen].hidden = true;
+  popBtns[popOpen].setAttribute('aria-expanded', 'false');
+  popOpen = '';
+}
+
+function openPop(name) {
+  closeWinMenu();
+  closePops();
+  popOpen = name;
+  pops[name].hidden = false;
+  popBtns[name].setAttribute('aria-expanded', 'true');
+  placePops();
+}
+
+// Under the toolbar, More's right edge on its button, the others' left edge on theirs, kept on screen.
+function placePops() {
+  if (!popOpen) return;
+  const el = pops[popOpen], btn = popBtns[popOpen].getBoundingClientRect();
+  el.style.top = Math.round(bar.getBoundingClientRect().bottom + 8) + 'px';
+  const w = el.offsetWidth, left = popOpen === 'more' ? btn.right - w : btn.left;
+  el.style.left = Math.round(Math.max(10, Math.min(left, innerWidth - w - 10))) + 'px';
+}
 
 // ---------- Zoom ----------
 
@@ -625,6 +637,8 @@ function loadRegion(t) {
 }
 
 // One region message per animation frame, and only when it changed.
+const ZOOM_SEND_MS = 100;   // while fingers zoom, the Mac hears the region (and Show's size) at most this often; the last one is sent when they lift
+let regionSentAt = 0, regionTimer = 0;
 function queueRegion() { if (!regionRaf) regionRaf = requestAnimationFrame(flushRegion); }
 function flushRegion() {
   regionRaf = 0;
@@ -633,8 +647,12 @@ function flushRegion() {
   const v = [region.x, region.y, region.w, region.h].map(r5), s = v.join(',');
   const saved = regionKey(target) + '=' + s;
   if (saved !== regionSaved && !zoomPtrs.size) { regionSaved = saved; store.set('region.' + regionKey(target), s); }   // once, when the fingers lift
+  if (zoomPtrs.size && ready && s !== regionSent) {
+    const wait = ZOOM_SEND_MS - (performance.now() - regionSentAt);
+    if (wait > 0) { if (!regionTimer) regionTimer = setTimeout(() => { regionTimer = 0; queueRegion(); }, wait); return; }
+  }
   if (ready && s !== regionSent) {
-    regionSent = s;
+    regionSent = s; regionSentAt = performance.now();
     bumpRev();   // the old picture may stay until a frame made for this part arrives; none made for the old part is drawn
     send(`{"t":"region","x":${v[0]},"y":${v[1]},"w":${v[2]},"h":${v[3]},"rev":${projRev}}`);
   }
@@ -890,7 +908,7 @@ let pressDuringStroke = false;
 const palmSized = (e) => e.pointerType === 'touch' && Math.max(e.width, e.height) > PALM_PX;
 const touchPalm = (t) => 2 * Math.max(t.radiusX || 0, t.radiusY || 0) > PALM_PX;
 const palmTouch = (e) => e.touches.length > 1 || [...e.changedTouches].some(touchPalm);
-for (const el of [bar, winMenu, edBar]) {
+for (const el of [bar, winMenu, edBar, ...Object.values(pops)]) {
   el.addEventListener('pointerdown', (e) => {
     if (e.isPrimary) pressDuringStroke = false;   // a later finger of the same press keeps what the first one decided
     if (penId !== -1 || palmSized(e)) pressDuringStroke = true;
@@ -901,7 +919,7 @@ for (const el of [bar, winMenu, edBar]) {
   }, true);
 }
 
-for (const b of bar.querySelectorAll('[data-key]')) {
+for (const b of document.querySelectorAll('[data-key]')) {
   b.addEventListener('click', () => { if (ready) send(`{"t":"key","name":"${b.dataset.key}"}`); });
 }
 
@@ -932,8 +950,6 @@ styleBtn.addEventListener('click', () => {
   style = STYLES[(STYLES.indexOf(style) + 1) % STYLES.length];
   applyStyle();
 });
-
-$('clear').addEventListener('click', () => { if (fx && !body.classList.contains('quiet')) fx.clear(); });
 
 let aimMode = AIM_MODES.includes(store.get('aim')) ? store.get('aim') : 'soft';
 function aimTitle() {
@@ -972,19 +988,22 @@ const onFS = () => { body.classList.toggle('fs', !!fsElement()); fit(); };
 document.addEventListener('fullscreenchange', onFS);
 document.addEventListener('webkitfullscreenchange', onFS);
 
-$('tuck').addEventListener('click', () => {
-  closeWinMenu();
-  const t = bar.classList.toggle('tucked');
-  $('tuck').title = t ? 'Show toolbar' : 'Hide toolbar';
+// Hide toolbar (under More) leaves a status dot and a chevron; the chevron brings the toolbar back.
+function setTucked(t) {
+  closeWinMenu(); closePops();
+  bar.classList.toggle('tucked', t);
   store.set('tucked', t ? '1' : '');
   fit();
-});
+}
+$('tuck').addEventListener('click', () => setTucked(false));
+for (const b of document.querySelectorAll('[data-tuck]')) b.addEventListener('click', () => setTucked(true));
 if (store.get('tucked')) bar.classList.add('tucked');
 
 $('retry').addEventListener('click', () => location.reload());
 $('takeover').addEventListener('click', () => {
   $('replaced').hidden = true;
   halted = ''; backoff = 500;
+  if (board) loadPile();
   connect();   // the newest page wins, so this takes the Mac back
 });
 
@@ -1019,10 +1038,13 @@ const ink = $('ink'), inkCtx = ink.getContext('2d');
 const breopen = $('breopen'), toastEl = $('toast'), hintEl = $('hint');
 const hintTitle = hintEl.querySelector('strong'), hintText = hintEl.querySelector('span');
 const modeBtns = [...bar.querySelectorAll('[data-m]')];
-const toolBtns = [...bar.querySelectorAll('[data-b="pen"],[data-b="marker"],[data-b="eraser"],[data-b="shape"],[data-b="text"],[data-b="note"]')];
-const shapeBtn = bar.querySelector('[data-b="shape"]');
-const colorBtns = [...bar.querySelectorAll('[data-c]')], sizeBtns = [...bar.querySelectorAll('[data-s]')];
-const undoBtn = bar.querySelector('[data-b="undo"]'), redoBtn = bar.querySelector('[data-b="redo"]');
+const toolBtns = [...document.querySelectorAll('[data-b="pen"],[data-b="marker"],[data-b="eraser"],[data-b="shape"],[data-b="text"],[data-b="note"]')];
+const shapeBtn = document.querySelector('[data-b="shape"]');
+const colorBtns = [...document.querySelectorAll('[data-c]')], sizeBtns = [...document.querySelectorAll('[data-s]')];
+const undoBtn = document.querySelector('[data-b="undo"]'), redoBtn = document.querySelector('[data-b="redo"]');
+const colorChip = $('color-chip'), sizeChip = $('size-chip'), sizeName = $('size-name'), moreBtn = $('more-btn');
+const SIZE_NAMES = ['Small', 'Medium', 'Large'], SIZE_DOTS = [3, 4.6, 6.4];   // in the order of SIZES
+const HIDDEN_TOOLS = ['marker', 'shape', 'text', 'note'];   // the tools that live under More
 
 let mode = core && store.get('mode') === 'board' ? 'board' : 'mouse';
 if (!core) body.classList.add('noboard');
@@ -1093,12 +1115,20 @@ const by = (clientY) => (clientY - area.y) / area.h * ink.height;
 
 // ---------- Board ops: apply locally, remember, send ----------
 
-let saveTimer = 0, saveFailed = false, saveDeferred = false;
-function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 300); }
+// The snapshot is written once the drawing has been still for SAVE_QUIET_MS, or SAVE_MAX_MS after the first change that is not
+// saved yet if the drawing never rests. Drawing never waits on it; the page flushes it when it is hidden or leaves.
+const SAVE_QUIET_MS = 1500, SAVE_MAX_MS = 10000;
+let saveTimer = 0, saveFailed = false, saveDeferred = false, saveSince = 0;
+function saveSoon() {
+  const now = performance.now();
+  if (!saveSince) saveSince = now;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, Math.max(0, Math.min(SAVE_QUIET_MS, saveSince + SAVE_MAX_MS - now)));
+}
 function saveNow() {
   clearTimeout(saveTimer); saveTimer = 0;
   if (penId !== -1) { saveDeferred = true; return; }   // never stall a stroke; boardLift saves after the Pencil lifts
-  saveDeferred = false;
+  saveDeferred = false; saveSince = 0;
   try { localStorage.setItem('pencilpad.board', JSON.stringify(board.toOps())); }
   catch (_) { if (!saveFailed) { saveFailed = true; toast('Board is too big to keep on this iPad'); } }
 }
@@ -1107,8 +1137,10 @@ function sendOp(o) {
   send(JSON.stringify(o.op === 'bg' ? { t: 'board', op: 'bg', bg: o.bg } : { t: 'ink', ...o }));
 }
 
-// One board change, everywhere at once: the model here, the snapshot, the Mac.
+// Local edits change this revision. Replaying the same items does not.
+let inkRevision = 0;
 function inkOp(o) {
+  inkRevision++;
   board.apply(o);
   if (ready) sendOp(o);
   if (o.op !== 'pts' && o.op !== 'begin' && o.op !== 'next') saveSoon();   // an open stroke is saved when it ends; Next page saves once its page is kept
@@ -1141,11 +1173,23 @@ function requestOpen() {
 let pendingExport = null, pendingSave = 0;
 const exportReady = () => ready && stateOnConn && boardOpen === true && replayAnswered;
 
+const EXPORT_NAMES = { copy: 'Copy', save: 'Save', pages: 'Save all' };
+
+// Why a button that needs the Mac cannot go yet, in words that are true of the socket right now.
+function notConnected() {
+  const c = body.dataset.conn;
+  toast(c === 'connecting' ? 'Still connecting to the Mac. Try again in a moment'
+    : c === 'retry' ? 'Not connected to the Mac. Reconnecting…' : 'Not connected to the Mac');
+}
+
 function exportBoard(what) {
-  if (!ready) { toast('Not connected to the Mac'); return; }
+  if (!ready) { notConnected(); return; }
   if (what === 'save' && pendingSave) return;   // one save at a time
   if (exportReady()) { sendExport(what); return; }
-  clearTimeout(pendingExport && pendingExport.timer);
+  if (pendingExport) {   // the board is still opening for an earlier tap: that one stays
+    if (pendingExport.what !== what) toast(`Still opening the board for ${EXPORT_NAMES[pendingExport.what]}. Tap ${EXPORT_NAMES[what]} again in a moment`);
+    return;
+  }
   pendingExport = { what, timer: setTimeout(() => { pendingExport = null; toast('The Board window did not open on the Mac'); }, 8000) };
   toast('Opening board…');
   requestOpen();
@@ -1175,11 +1219,12 @@ function macLost() {
   clearProj();
   stateOnConn = false; replayAnswered = false; boardOpen = null;
   syncClosed();
-  if (pendingExport) { clearTimeout(pendingExport.timer); pendingExport = null; }
+  if (pendingExport) { clearTimeout(pendingExport.timer); toast(`Connection lost before ${EXPORT_NAMES[pendingExport.what]} could start`); pendingExport = null; }
   if (pendingSave) { clearTimeout(pendingSave); pendingSave = 0; toast('Connection lost during the save'); }
   if (pagesSaving) { clearTimeout(pagesSaving.timer); pagesSaving = null; toast('Connection lost during the save'); }
   annotReady = false;   // nothing is drawn, cleared or saved until the next hello has matched the marks up
   if (annotSaving) { clearTimeout(annotSaving.timer); annotSaving = null; toast('Connection lost during the save'); }
+  if (annotClearing) finishAnnotClear(false);
   annotUI();
 }
 
@@ -1187,7 +1232,7 @@ function macLost() {
 // then places it on the board like any other op. A tap while the Pencil is down never gets here (the
 // palm rule on the toolbar swallows it).
 function pasteImage() {
-  if (!ready) { toast('Not connected to the Mac'); return; }
+  if (!ready) { notConnected(); return; }
   send('{"t":"board","op":"paste"}');
 }
 
@@ -1204,42 +1249,62 @@ function placeImage(m) {
 
 // ---------- Pages ----------
 
-// Next page keeps the page on the board in a pile and starts an empty one on both boards. The pile lives in memory and is
-// mirrored in IndexedDB, one record per page (a dense page is far past what localStorage holds). The board snapshot is only
-// emptied after the page is stored, so a reload never loses one (at worst it shows a page twice). A failed write is told.
-// Save all sends the pile and the current page to the Mac, which writes them to a new folder on the Desktop.
+// IndexedDB owns the kept pages across tabs. The board snapshot is emptied only after a keep commits.
 
 const SPLIT = 40000;         // most bytes of ops in one `pages` frame (the limit is 60 KB)
-const pile = [];             // each kept page: the ops that rebuild it (board.toOps())
-let pileLoaded = false, pagesSaving = null, pagesRid = 0, pagesDb = null;
+let keptCount = 0, pileBusy = false;
+let pagesSaving = null, pagesRid = 0, pagesDb = null;
 const pagenoEl = $('pageno'), saveAllBtn = bar.querySelector('[data-b="saveall"]');
 
+// The open database. A failed open is forgotten, so the next call tries again.
 function pagesDB() {
-  return pagesDb || (pagesDb = new Promise((resolve, reject) => {
-    const r = indexedDB.open('pencilpad', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('pages', { keyPath: 'n' });
-    r.onsuccess = () => resolve(r.result);
-    r.onerror = r.onblocked = () => reject(r.error || new Error('blocked'));
-  }));
+  if (!pagesDb) {
+    const forget = () => { if (pagesDb === opening) pagesDb = null; };
+    const opening = new Promise((resolve, reject) => {
+      const r = indexedDB.open('pencilpad', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('pages', { keyPath: 'n' });
+      r.onsuccess = () => {
+        const d = r.result;
+        d.onclose = forget;
+        d.onversionchange = () => { d.close(); forget(); };
+        resolve(d);
+      };
+      r.onerror = r.onblocked = () => reject(r.error || new Error('blocked'));
+    }).catch((e) => { forget(); throw e; });
+    pagesDb = opening;
+  }
+  return pagesDb;
 }
 
-// One transaction on the pile's store; resolves with fn's request result once it has committed.
-function pagesTx(fn) {
-  return pagesDB().then((d) => new Promise((resolve, reject) => {
-    const t = d.transaction('pages', 'readwrite'), out = fn(t.objectStore('pages'));
-    t.oncomplete = () => resolve(out && out.result);
-    t.onerror = t.onabort = () => reject(t.error);
-  }));
+// Resolve with the request result only after the transaction commits.
+async function pagesTx(fn, write = false) {
+  for (let attempt = 0; ; attempt++) {
+    const opening = pagesDB();
+    const d = await opening;
+    let t;
+    try {
+      t = d.transaction('pages', write ? 'readwrite' : 'readonly');
+    } catch (e) {
+      if (e.name !== 'InvalidStateError') throw e;
+      // Safari can close an idle connection without an event. Reopen before running any work.
+      if (pagesDb === opening) pagesDb = null;
+      if (attempt > 0) throw e;
+      continue;
+    }
+    return new Promise((resolve, reject) => {
+      t.onerror = t.onabort = () => reject(t.error);
+      const out = fn(t.objectStore('pages'));
+      t.oncomplete = () => resolve(out.result);
+    });
+  }
 }
 
-const pileFailed = () => toast('Pages could not be kept on this iPad. Save all soon so none are lost');
-
-if (board) {
-  pagesTx((st) => st.getAll())
-    .then((rows) => { pile.push(...rows.sort((a, b) => a.n - b.n).map((r) => r.ops).filter(Array.isArray)); })
-    .catch(pileFailed)
-    .finally(() => { pileLoaded = true; bUI(); });
+async function loadPile() {
+  try { keptCount = await pagesTx((st) => st.count()); bUI(); }
+  catch (_) { toast('Your kept pages could not be read. Next page waits until they can'); }
 }
+
+if (board) loadPile();
 
 // A copy of what `src` shows slides off to the left over whatever is underneath.
 function slideOff(src) {
@@ -1255,22 +1320,47 @@ function slideOff(src) {
   go.onfinish = go.oncancel = () => c.remove();
 }
 
-function nextPage() {
-  if (!pileLoaded) { toast('Loading your pages…'); return; }
+async function nextPage() {
+  if (pileBusy) return;
   if (!board.items.length) { toast('This page is empty'); return; }
   boardLift();   // an open stroke or shape ends on this page
   drawInk();
-  const ops = board.toOps(), n = pile.length;
-  pile.push(ops);
-  pagesTx((st) => st.put({ n, ops })).catch(pileFailed).finally(saveNow);
+  const ops = board.toOps(), revision = inkRevision;
+  pileBusy = true;
+  try {
+    const keys = await pagesTx((st) => {
+      const all = st.getAllKeys();
+      all.onsuccess = () => {
+        // Array keys sort after the older numeric keys. The suffix keeps an earlier Save all from
+        // deleting a new page that gets the same position after the pile empties.
+        const last = all.result[all.result.length - 1] ?? -1;
+        const order = Array.isArray(last) ? last[0] : last;
+        const suffix = crypto.getRandomValues(new Uint32Array(4)).join('-');
+        st.add({ n: [order + 1, suffix], ops });
+      };
+      return all;
+    }, true);
+    keptCount = keys.length + 1;
+  } catch (_) {
+    toast('This page could not be kept on this iPad, so it stays on the board');
+    return;
+  } finally {
+    pileBusy = false;
+  }
+  if (inkRevision !== revision) {
+    bUI();
+    toast('A copy was kept. The changed page is still on the board');
+    return;
+  }
   slideOff(ink);
   inkOp({ op: 'next' });   // the Mac window slides its copy off and empties too
+  saveNow();   // the board snapshot forgets the page only now that it is stored
 }
 
 function pagesUI() {
-  pagenoEl.textContent = `Page ${pile.length + 1}`;
-  saveAllBtn.hidden = !pile.length;
-  saveAllBtn.querySelector('span').textContent = `Save all (${pile.length + (board.items.length ? 1 : 0)})`;
+  pagenoEl.textContent = `Page ${keptCount + 1}`;
+  saveAllBtn.hidden = !keptCount;
+  saveAllBtn.querySelector('span').textContent = `Save all (${keptCount + (board.items.length ? 1 : 0)})`;
 }
 
 function saveAll() {
@@ -1278,11 +1368,22 @@ function saveAll() {
   exportBoard('pages');
 }
 
-function sendPages() {
-  const list = pile.slice(), kept = list.length;
+async function sendPages() {
+  const rid = ++pagesRid, saving = { rid, keys: [], timer: 0 };
+  pagesSaving = saving;
+  let rows;
+  try { rows = (await pagesTx((st) => st.getAll())).filter((row) => Array.isArray(row.ops)); }
+  catch (_) {
+    if (pagesSaving === saving) { pagesSaving = null; toast('Your kept pages could not be read. Nothing was saved'); }
+    return;
+  }
+  if (pagesSaving !== saving) return;   // the connection changed while the pile was being read
+  keptCount = rows.length; bUI();
+  const list = rows.map((row) => row.ops);
   if (board.items.length) list.push(board.toOps());
-  if (!list.length) { toast('No pages to save'); return; }
-  const rid = ++pagesRid, enc = new TextEncoder();
+  if (!list.length) { pagesSaving = null; toast('No pages to save'); return; }
+  saving.keys = rows.map((row) => row.n);
+  const enc = new TextEncoder();
   send(JSON.stringify({ t: 'pages', op: 'begin', rid }));
   list.forEach((ops, i) => {
     let part = [], size = 0;
@@ -1296,19 +1397,29 @@ function sendPages() {
   });
   send(JSON.stringify({ t: 'pages', op: 'save', rid, n: list.length }));
   toast('Saving pages…', true);   // the done message replaces this
-  pagesSaving = { rid, kept, timer: setTimeout(() => { pagesSaving = null; toast('The Mac did not confirm the save'); }, 120000) };
+  saving.timer = setTimeout(() => { pagesSaving = null; toast('The Mac did not confirm the save'); }, 120000);
 }
 
-function onPages(m) {
+async function onPages(m) {
   if (m.op !== 'done' || !pagesSaving || pagesSaving.rid !== m.rid) return;   // an answer belongs to the save it names
   clearTimeout(pagesSaving.timer);
-  const kept = pagesSaving.kept;
+  const keys = pagesSaving.keys;
   pagesSaving = null;
   if (!m.ok) { toast(m.why || 'Save failed'); return; }
-  pile.splice(0, kept);   // pages kept while it saved stay in the pile
-  pagesTx((st) => { st.clear(); pile.forEach((ops, n) => st.put({ n, ops })); }).catch(pileFailed);
+  const saved = `Saved ${m.n} page${m.n === 1 ? '' : 's'} to Desktop: ${m.name}`;
+  if (keys.length) {
+    try {
+      keptCount = await pagesTx((st) => {
+        for (const key of keys) st.delete(key);
+        return st.count();
+      }, true);
+    } catch (_) {
+      toast(`${saved}. This iPad could not clear them from its list, so they are still kept here`);
+      return;
+    }
+  }
   bUI();
-  toast(`Saved ${m.n} page${m.n === 1 ? '' : 's'} to Desktop: ${m.name}`);
+  toast(saved);
 }
 
 // ---------- Pencil -> ink ----------
@@ -1513,8 +1624,8 @@ function onBoard(m) {
     if (m.ok) placeImage(m); else toast(m.why || 'Nothing to paste');
   } else if (m.op === 'done') {
     if (m.what === 'save' && pendingSave) { clearTimeout(pendingSave); pendingSave = 0; }
-    if (m.what === 'copy') toast(m.ok ? 'Copied to Mac clipboard' : 'Copy failed');
-    else toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Board.png'}` : 'Save failed');
+    if (m.what === 'copy') toast(m.ok ? 'Copied to Mac clipboard' : m.why || 'Copy failed');
+    else toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Board.png'}` : m.why || 'Save failed');
   }
 }
 
@@ -1537,7 +1648,7 @@ function setMode(m) {
   if (m === mode) return;
   closeEditor(true);
   mode = m;
-  closeWinMenu();
+  closeWinMenu(); closePops();
   armZoom(false);
   if (mode === 'board') { clearProj(); annotOff(); }   // fit() below tells the Mac to stop; the marks stay on the Mac
   store.set('mode', mode);
@@ -1564,22 +1675,31 @@ function bUI() {
   for (const b of toolBtns) b.classList.toggle('active', b.dataset.b === bTool);
   for (const b of colorBtns) b.classList.toggle('active', b.dataset.c === bColor);
   for (const b of sizeBtns) b.classList.toggle('active', +b.dataset.s === bSize);
-  if (shapeBtn.dataset.k !== bShape) {   // the Shape button shows the kind that is current
+  if (shapeBtn.dataset.k !== bShape) {   // the Shape item shows the kind that is current
     shapeBtn.dataset.k = bShape;
-    shapeBtn.innerHTML = `<svg viewBox="0 0 24 24">${SHAPE_ICONS[bShape]}</svg>`;
+    shapeBtn.querySelector('svg').innerHTML = SHAPE_ICONS[bShape];
+    shapeBtn.querySelector('span').textContent = `Shape: ${SHAPE_NAMES[bShape]}`;
     shapeBtn.setAttribute('aria-label', `Shape: ${SHAPE_NAMES[bShape]}`);
     shapeBtn.title = `Shape: ${SHAPE_NAMES[bShape]}. Drag to draw it, tap again to change kind`;
   }
+  const si = Math.max(0, SIZES.findIndex(([, v]) => v === bSize));
+  colorChip.style.setProperty('--c', bColor);
+  sizeName.textContent = SIZE_NAMES[si];
+  sizeChip.querySelector('circle').setAttribute('r', String(SIZE_DOTS[si]));
+  moreBtn.classList.toggle('active', mode === 'board' && HIDDEN_TOOLS.includes(bTool));   // the tool in use is one of More's
   undoBtn.disabled = !board.canUndo();
   redoBtn.disabled = !board.canRedo();
   body.classList.toggle('inked', board.items.length > 0);
   pagesUI();
 }
 
-bar.addEventListener('click', (e) => {   // the palm rule above already swallowed any press made while the Pencil is down
-  const b = e.target.closest('[data-m],[data-b],[data-c],[data-s]');
+function onToolbarClick(e) {   // the palm rule above already swallowed any press made while the Pencil is down
+  const b = e.target.closest('[data-m],[data-b],[data-c],[data-s],[data-pop]');
   if (!b) return;
-  closeEditor(b.dataset.b !== 'undo' && b.dataset.b !== 'redo');   // a tap on the toolbar finishes the text being typed; Undo and Redo drop it
+  // More leaves the draft open so Redo can still discard it and restore the undone item.
+  if (b.dataset.pop !== 'more') closeEditor(b.dataset.b !== 'undo' && b.dataset.b !== 'redo');
+  if (b.dataset.pop) { if (popOpen === b.dataset.pop) closePops(); else openPop(b.dataset.pop); return; }
+  closePops();
   if (b.dataset.m) { setMode(b.dataset.m); return; }
   if (b.dataset.c) { bColor = b.dataset.c; store.set('bcolor', bColor); bUI(); return; }
   if (b.dataset.s) { bSize = +b.dataset.s; store.set('bsize', String(bSize)); bUI(); return; }
@@ -1603,7 +1723,9 @@ bar.addEventListener('click', (e) => {   // the palm rule above already swallowe
     case 'next': nextPage(); break;
     case 'saveall': saveAll(); break;
   }
-});
+}
+for (const el of [bar, ...Object.values(pops)]) el.addEventListener('click', onToolbarClick);
+pops.more.addEventListener('click', (e) => { if (e.target.closest('.item')) closePops(); });
 
 breopen.addEventListener('click', () => { if (ready) requestOpen(); });
 
@@ -1634,7 +1756,7 @@ try {
 
 const ANNOT_COLOR = '#ff453a', ANNOT_SIZE = 0.0065;   // one strong red, a medium width (a fraction of the window's width)
 const marksCv = $('marks'), marksCtx = marksCv.getContext('2d');
-const annotBtn = $('annot'), annotSaveBtn = $('annot-save'), annotClearBtn = $('annot-clear'), annotNextBtn = $('annot-next');
+const annotBtn = $('annot'), annotSaveBtn = $('annot-save'), annotClearBtn = $('annot-clear'), annotNextBtn = $('annot-next'), annotTools = $('annot-tools');
 const marks = core ? createBoard() : null;
 const marksView = core ? core.createInkView() : null;   // finished marks are kept drawn; a repaint adds only what is new
 let annotOn = false;
@@ -1644,6 +1766,7 @@ let annotPending = [];     // points of the open stroke not yet sent
 let annotLast = null;      // the last point of the open stroke, [x, y, p]
 let marksRaf = 0;
 let annotSaving = null;    // { rid, timer } of the save the page is waiting on
+let annotClearing = null;  // Next page saved and is waiting for the Mac's clear sync
 let annotRid = 0;          // numbers saves, so a late answer can only be taken for the save it answers
 
 const annotGen = () => (target && typeof target.gen === 'number' ? target.gen : null);   // the target choice being shown
@@ -1656,7 +1779,7 @@ function annotUI() {
   annotBtn.hidden = !win;
   annotBtn.classList.toggle('on', annotOn);
   annotBtn.setAttribute('aria-pressed', String(annotOn));
-  annotSaveBtn.hidden = annotClearBtn.hidden = annotNextBtn.hidden = !(win && (annotOn || has));
+  annotTools.hidden = !(win && (annotOn || has));
   annotSaveBtn.disabled = annotClearBtn.disabled = annotNextBtn.disabled = !annotReady;   // not while the Mac's marks are still on their way
   body.classList.toggle('annotating', annotOn && win);
   body.classList.toggle('marked', annotShown());   // the picture then moves with the marks, not gliding behind them
@@ -1835,9 +1958,10 @@ annotClearBtn.addEventListener('click', () => {
   annotUI();
 });
 
-// Save; with `next`, a save that worked is followed by Clear and the marks slide off to the left (a failed save clears nothing).
+// Save; Next page also waits for the Mac to confirm Clear.
 function annotSave(next) {
-  if (!ready || !annotReady) { toast('Not connected to the Mac'); return; }
+  if (!ready) { notConnected(); return; }
+  if (!annotReady) { toast('Still matching the marks with the Mac. Try again in a moment'); return; }
   if (annotSaving) return;   // one save at a time
   annotLift();
   const rid = ++annotRid;
@@ -1847,6 +1971,13 @@ function annotSave(next) {
 }
 annotSaveBtn.addEventListener('click', () => annotSave(false));
 annotNextBtn.addEventListener('click', () => annotSave(true));
+
+function finishAnnotClear(confirmed) {
+  const { saved, timer } = annotClearing;
+  clearTimeout(timer);
+  annotClearing = null;
+  toast(confirmed ? saved : `${saved}. The marks were not confirmed cleared`);
+}
 
 // A stroke ended where the Mac's cap is: the page's copy is cut to the Mac's points.
 function annotCut(id, len) {
@@ -1872,19 +2003,26 @@ function onAnnot(m) {
     clearTimeout(annotSaving.timer);
     const next = annotSaving.next;
     annotSaving = null;
-    toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Annotation.png'}` : (m.why || 'Save failed'));
-    if (next && m.ok && annotReady && m.gen === annotGen()) {   // the same marks and the same window that were saved
-      slideOff(marksCv);
-      annotWipe();
+    if (!m.ok) { toast(m.why || 'Save failed'); return; }
+    const saved = `Saved to Desktop: ${m.name || 'PencilPad Annotation.png'}`;
+    if (next && annotReady && m.gen === annotGen()) {
+      annotClearing = { saved, timer: setTimeout(() => {
+        finishAnnotClear(false);
+        ws?.close();
+      }, 8000) };
       annotReady = false;   // the Mac answers with its (now empty) marks
+      toast('Clearing marks…', true);
       send(JSON.stringify({ t: 'annot', op: 'clear', gen: annotGen() }));
       annotUI();
+    } else {
+      toast(next ? `${saved}. The marks were not cleared` : saved);
     }
     return;
   }
   if (m.gen !== annotGen()) return;   // about a target choice this page is not showing
   switch (m.op) {
     case 'reset':   // the Mac's marks follow, whole, ended by `synced`
+      if (annotClearing) slideOff(marksCv);
       annotWipe();
       annotReady = false;
       annotUI();
@@ -1903,6 +2041,7 @@ function onAnnot(m) {
       }
       annotReady = true;
       annotUI();
+      if (annotClearing) finishAnnotClear(m.n === 0);
       break;
     case 'drop':   // the Mac took no part in this stroke: it comes back out
       if (m.kind === 'dup') break;   // it already holds a stroke with this id, the one the page drew first: that one stays

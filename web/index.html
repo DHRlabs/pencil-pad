@@ -35,9 +35,7 @@
   </div>
 
   <nav id="bar" aria-label="PencilPad controls">
-    <div class="status keep" title="Connection">
-      <span class="dot"></span><span id="status-text">Connecting</span>
-    </div>
+    <div class="status keep" id="status" role="img" aria-label="Connecting" title="Connecting"><span class="dot"></span></div>
     <div id="modes" class="seg" role="group" aria-label="Mode">
       <button type="button" class="tool wide" data-m="mouse" title="Mouse: the Pencil moves and clicks the Mac cursor" aria-label="Mouse mode" aria-pressed="true">
         <svg viewBox="0 0 24 24"><path d="m5 4 6.5 15 2-6.5L20 10.5 5 4Z"/></svg>
@@ -49,86 +47,157 @@
       </button>
     </div>
     <span class="sep"></span>
-    <div id="targets" class="group" role="group" aria-label="Target screen"></div>
-    <span class="sep" id="targets-sep"></span>
     <div id="mouse-tools" class="group">
-      <button type="button" class="tool" data-key="undo" title="Undo (Cmd Z)" aria-label="Undo">
-        <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
-      </button>
-      <button type="button" class="tool" data-key="redo" title="Redo (Cmd Shift Z)" aria-label="Redo">
-        <svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
-      </button>
-      <button type="button" class="tool text" data-key="escape" title="Escape" aria-label="Escape">esc</button>
-      <button type="button" class="tool" id="rclick" title="Right-click the next Pencil tap" aria-label="Right-click next tap" aria-pressed="false">
-        <svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 3v7"/><path class="fill" d="M12 3.2a5.8 5.8 0 0 1 5.8 5.8v1H12z"/></svg>
-      </button>
-      <button type="button" class="tool" id="show" title="Show: the Mac's picture of this window or screen, on the iPad" aria-label="Show" aria-pressed="false">
-        <svg viewBox="0 0 24 24"><path d="M2.5 12s3.6-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.6 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
-      </button>
-      <button type="button" class="tool" id="annot" title="Annotate: mark up the window with the Pencil (the cursor stays put)" aria-label="Annotate" aria-pressed="false" hidden>
-        <svg viewBox="0 0 24 24"><path d="m4 20 .8-3.2L16.6 5a1.8 1.8 0 0 1 2.6 0l-.2-.2a1.8 1.8 0 0 1 0 2.6L7.2 19.2 4 20Z"/><path d="m14.5 7 2.5 2.5"/></svg>
-      </button>
-      <button type="button" class="tool" id="annot-save" title="Save the window with your marks to the Mac Desktop" aria-label="Save annotation" hidden>
-        <svg viewBox="0 0 24 24"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 19h14"/></svg>
-      </button>
-      <button type="button" class="tool wide" id="annot-next" title="Save the window with your marks to the Mac Desktop, then clear the marks for the next page" aria-label="Next page: save, then clear" hidden>
-        <svg viewBox="0 0 24 24"><path d="M4 12h11"/><path d="m11 7 5 5-5 5"/><path d="M20 5v14"/></svg>
-        <span>Next page</span>
-      </button>
-      <button type="button" class="tool" id="annot-clear" title="Clear your marks" aria-label="Clear annotation" hidden>
-        <svg viewBox="0 0 24 24"><path d="M4.5 7h15"/><path d="M9.5 7V4.5h5V7"/><path d="m6.5 7 .9 11.6a2 2 0 0 0 2 1.9h5.2a2 2 0 0 0 2-1.9L17.5 7"/><path d="M10 11v6M14 11v6"/></svg>
-      </button>
-      <button type="button" class="tool" id="zoom" title="Zoom: tap, then pinch or drag with your fingers. Hold to show the whole screen" aria-label="Zoom" aria-pressed="false">
-        <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.3"/><path d="m15.2 15.2 5 5M10.5 7.6v5.8M7.6 10.5h5.8"/></svg>
-      </button>
-      <button type="button" class="tool wide" id="aim" title="Aim" aria-label="Aim: light touch moves, firm press clicks">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle class="core" cx="12" cy="12" r="2.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>
-        <span id="aim-name">Soft</span><i class="hoverdot"></i>
+      <button type="button" class="tool wide chip" id="winchip" title="The Mac's front window" aria-label="Window" aria-haspopup="menu">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
+        <span>Window</span><i class="caret"></i>
       </button>
       <span class="sep"></span>
-      <button type="button" class="tool wide" id="style" title="Effects style" aria-label="Effects style">
-        <span class="swatch"></span><span id="style-name">Red line</span>
+      <button type="button" class="tool wide" id="show" title="Show: the Mac's picture of this window or screen, on the iPad" aria-label="Show" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path d="M2.5 12s3.6-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.6 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>
+        <span>Show</span>
       </button>
-      <button type="button" class="tool" id="clear" title="Clear trails" aria-label="Clear trails">
-        <svg viewBox="0 0 24 24"><path d="M20 20H9"/><path d="m4.6 15.4 9.9-9.9a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L11 19H8.2l-3.6-3.6"/><path d="m9.5 10.5 5 5"/></svg>
+      <button type="button" class="tool wide" id="annot" title="Annotate: mark up the window with the Pencil (the cursor stays put)" aria-label="Annotate" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24"><path d="m4 20 .8-3.2L16.6 5a1.8 1.8 0 0 1 2.6 0l-.2-.2a1.8 1.8 0 0 1 0 2.6L7.2 19.2 4 20Z"/><path d="m14.5 7 2.5 2.5"/></svg>
+        <span>Annotate</span>
       </button>
-      <button type="button" class="tool" id="fs" title="Full screen" aria-label="Full screen" hidden>
-        <svg class="on" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
-        <svg class="off" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
+      <div id="annot-tools" class="group" hidden>
+        <span class="sep"></span>
+        <button type="button" class="tool wide mark" id="annot-save" title="Save the window with your marks to the Mac Desktop" aria-label="Save picture of the window with your marks">
+          <svg viewBox="0 0 24 24"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 19h14"/></svg>
+          <span>Save picture</span>
+        </button>
+        <button type="button" class="tool wide go" id="annot-next" title="Save the window with your marks to the Mac Desktop, then clear the marks for the next page" aria-label="Next page: save the marks, then clear them">
+          <svg viewBox="0 0 24 24"><path d="M4 12h11"/><path d="m11 7 5 5-5 5"/><path d="M20 5v14"/></svg>
+          <span>Next page</span>
+        </button>
+        <button type="button" class="tool wide mark" id="annot-clear" title="Wipe your marks off the window" aria-label="Wipe marks">
+          <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 3-6.2"/><path d="M4 4v4h4"/></svg>
+          <span>Wipe marks</span>
+        </button>
+        <span class="sep"></span>
+      </div>
+      <button type="button" class="tool wide" id="zoom" title="Zoom: tap, then pinch or drag with your fingers. Hold to show the whole screen" aria-label="Zoom" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.3"/><path d="m15.2 15.2 5 5M10.5 7.6v5.8M7.6 10.5h5.8"/></svg>
+        <span>Zoom</span>
+      </button>
+      <button type="button" class="tool wide" data-key="undo" title="Undo on the Mac (Cmd Z)" aria-label="Undo on the Mac">
+        <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+        <span>Undo</span>
       </button>
     </div>
-    <div id="page-tools" class="group">
-      <span id="pageno" title="The page you are drawing on">Page 1</span>
-      <button type="button" class="tool wide" data-b="next" title="Keep this page and start a fresh one" aria-label="Next page">
+    <div id="board-tools" class="group">
+      <button type="button" class="tool wide" data-b="pen" title="Pen" aria-label="Pen">
+        <svg viewBox="0 0 24 24"><path d="m4 20 .8-3.2L16.6 5a1.8 1.8 0 0 1 2.6 0l-.2-.2a1.8 1.8 0 0 1 0 2.6L7.2 19.2 4 20Z"/><path d="m14.5 7 2.5 2.5"/></svg>
+        <span>Pen</span>
+      </button>
+      <button type="button" class="tool wide" data-b="eraser" title="Eraser: drag over anything you drew" aria-label="Eraser">
+        <svg viewBox="0 0 24 24"><path d="m4.6 15.4 9.9-9.9a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L12 20H8.2l-3.6-3.6"/><path d="M12 20h8"/></svg>
+        <span>Eraser</span>
+      </button>
+      <button type="button" class="tool wide" id="color-chip" data-pop="color" title="Color" aria-label="Color" aria-haspopup="true" aria-expanded="false">
+        <i class="chipdot"></i><span>Color</span>
+      </button>
+      <button type="button" class="tool wide" id="size-chip" data-pop="size" title="Line size" aria-label="Size" aria-haspopup="true" aria-expanded="false">
+        <svg viewBox="0 0 24 24"><circle class="f" cx="12" cy="12" r="4.6"/></svg>
+        <span id="size-name">Medium</span>
+      </button>
+      <span class="sep"></span>
+      <button type="button" class="tool wide" data-b="undo" title="Undo stroke on the board" aria-label="Undo stroke on the board">
+        <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+        <span>Undo</span>
+      </button>
+      <button type="button" class="tool wide go" data-b="next" title="Keep this page and start a fresh one" aria-label="Next page">
         <svg viewBox="0 0 24 24"><path d="M4 12h11"/><path d="m11 7 5 5-5 5"/><path d="M20 5v14"/></svg>
         <span>Next page</span>
       </button>
+      <span id="pageno" title="The page you are drawing on">Page 1</span>
       <button type="button" class="tool wide" data-b="saveall" title="Save every page to a new folder on the Mac Desktop" aria-label="Save all pages" hidden>
         <svg viewBox="0 0 24 24"><path d="M12 3.5v9"/><path d="m8 9 4 4 4-4"/><path d="M5 16.5h14M5 20h14"/></svg>
         <span>Save all</span>
       </button>
-      <span class="sep"></span>
     </div>
-    <div id="board-tools" class="group">
-      <button type="button" class="tool" data-b="pen" title="Pen" aria-label="Pen">
-        <svg viewBox="0 0 24 24"><path d="m4 20 .8-3.2L16.6 5a1.8 1.8 0 0 1 2.6 0l-.2-.2a1.8 1.8 0 0 1 0 2.6L7.2 19.2 4 20Z"/><path d="m14.5 7 2.5 2.5"/></svg>
+    <span class="sep"></span>
+    <button type="button" class="tool wide" id="more-btn" data-pop="more" title="More" aria-label="More" aria-haspopup="true" aria-expanded="false">
+      <svg viewBox="0 0 24 24"><circle class="f" cx="5" cy="12" r="1.7"/><circle class="f" cx="12" cy="12" r="1.7"/><circle class="f" cx="19" cy="12" r="1.7"/></svg>
+      <span>More</span>
+    </button>
+    <button type="button" class="tool keep" id="tuck" title="Show toolbar" aria-label="Show toolbar">
+      <svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg>
+    </button>
+  </nav>
+
+  <div id="more" class="pop" role="menu" aria-label="More" hidden>
+    <h4>More</h4>
+    <div class="items" id="more-mouse">
+      <button type="button" class="item" data-key="redo" title="Redo on the Mac (Cmd Shift Z)" aria-label="Redo on the Mac">
+        <svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg><span>Redo</span>
       </button>
-      <button type="button" class="tool" data-b="marker" title="Marker" aria-label="Marker">
-        <svg viewBox="0 0 24 24"><path d="m5 19h14" stroke-width="2.6"/><path d="m7 15.5h10" stroke-width="2.6" opacity=".6"/></svg>
+      <button type="button" class="item" data-key="escape" title="Escape" aria-label="Escape">
+        <svg viewBox="0 0 24 24"><path d="M6 5h5M6 5v14M6 12h4M6 19h5"/><path d="m15 9 5 6M20 9l-5 6"/></svg><span>Escape</span>
       </button>
-      <button type="button" class="tool" data-b="eraser" title="Eraser: drag over anything you drew" aria-label="Eraser">
-        <svg viewBox="0 0 24 24"><path d="m4.6 15.4 9.9-9.9a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L12 20H8.2l-3.6-3.6"/><path d="M12 20h8"/></svg>
+      <button type="button" class="item" id="rclick" title="Right-click the next Pencil tap" aria-label="Right-click next tap" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 3v7"/><path class="fill" d="M12 3.2a5.8 5.8 0 0 1 5.8 5.8v1H12z"/></svg><span>Right-click</span>
       </button>
-      <button type="button" class="tool" data-b="shape" data-k="line" title="Shape: drag to draw it, tap again to change kind" aria-label="Shape: Line">
-        <svg viewBox="0 0 24 24"><path d="M5 19 19 5"/></svg>
+      <button type="button" class="item" id="aim" title="Aim" aria-label="Aim: light touch moves, firm press clicks">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle class="core" cx="12" cy="12" r="2.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>
+        <span>Aim: <b id="aim-name">Soft</b></span><i class="hoverdot"></i>
       </button>
-      <button type="button" class="tool" data-b="text" title="Text: tap the board, type, then Done" aria-label="Text">
-        <svg viewBox="0 0 24 24"><path d="M6 7V5.5h12V7M12 5.5v13M9.5 18.5h5"/></svg>
+      <button type="button" class="item" id="style" title="Effects style" aria-label="Effects style">
+        <i class="swatch"></i><span>Effects: <b id="style-name">Red line</b></span>
       </button>
-      <button type="button" class="tool" data-b="note" title="Sticky note: tap the board, type, then Done" aria-label="Sticky note">
-        <svg viewBox="0 0 24 24"><path d="M5 4.5h14v10l-5 5H5z"/><path d="M14 19.5v-4a1 1 0 0 1 1-1h4"/></svg>
+      <button type="button" class="item" id="screen-next" title="Aim the Pencil at another screen of the Mac" aria-label="Other screen">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M9 21h6"/></svg><span>Other screen</span>
       </button>
-      <span class="sep"></span>
+      <button type="button" class="item" id="fs" title="Full screen" aria-label="Full screen" hidden>
+        <svg class="on" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+        <svg class="off" viewBox="0 0 24 24"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>
+        <span>Full screen</span>
+      </button>
+      <button type="button" class="item" data-tuck title="Hide toolbar" aria-label="Hide toolbar">
+        <svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg><span>Hide toolbar</span>
+      </button>
+    </div>
+    <div class="items" id="more-board">
+      <button type="button" class="item" data-b="marker" title="Marker" aria-label="Marker">
+        <svg viewBox="0 0 24 24"><path d="m5 19h14" stroke-width="2.6"/><path d="m7 15.5h10" stroke-width="2.6" opacity=".6"/></svg><span>Marker</span>
+      </button>
+      <button type="button" class="item" data-b="shape" data-k="line" title="Shape: drag to draw it, tap again to change kind" aria-label="Shape: Line">
+        <svg viewBox="0 0 24 24"><path d="M5 19 19 5"/></svg><span>Shape: Line</span>
+      </button>
+      <button type="button" class="item" data-b="text" title="Text: tap the board, type, then Done" aria-label="Text">
+        <svg viewBox="0 0 24 24"><path d="M6 7V5.5h12V7M12 5.5v13M9.5 18.5h5"/></svg><span>Text</span>
+      </button>
+      <button type="button" class="item" data-b="note" title="Sticky note: tap the board, type, then Done" aria-label="Sticky note">
+        <svg viewBox="0 0 24 24"><path d="M5 4.5h14v10l-5 5H5z"/><path d="M14 19.5v-4a1 1 0 0 1 1-1h4"/></svg><span>Sticky note</span>
+      </button>
+      <button type="button" class="item" data-b="redo" title="Redo stroke on the board" aria-label="Redo stroke on the board">
+        <svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg><span>Redo</span>
+      </button>
+      <button type="button" class="item" data-b="clear" title="Clear everything on this page" aria-label="Clear page">
+        <svg viewBox="0 0 24 24"><path d="M4.5 7h15"/><path d="M9.5 7V4.5h5V7"/><path d="m6.5 7 .9 11.6a2 2 0 0 0 2 1.9h5.2a2 2 0 0 0 2-1.9L17.5 7"/><path d="M10 11v6M14 11v6"/></svg><span>Clear page</span>
+      </button>
+      <button type="button" class="item" data-b="bg" title="Background: dark, white, grid, dots" aria-label="Background">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M3.5 9.2h17M3.5 14.8h17M9.2 3.5v17M14.8 3.5v17"/></svg><span>Background</span>
+      </button>
+      <button type="button" class="item" data-b="paste" title="Paste the image on the Mac clipboard onto the board" aria-label="Paste picture">
+        <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2.2"/><rect x="9" y="3" width="6" height="4" rx="1.2"/><path d="M9 12h6M9 16h4"/></svg><span>Paste picture</span>
+      </button>
+      <button type="button" class="item" data-b="copy" title="Copy this page to the Mac clipboard" aria-label="Copy page">
+        <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/></svg><span>Copy page</span>
+      </button>
+      <button type="button" class="item" data-b="save" title="Save this page as a picture on the Mac Desktop" aria-label="Save this page">
+        <svg viewBox="0 0 24 24"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 19h14"/></svg><span>Save this page</span>
+      </button>
+      <button type="button" class="item" data-tuck title="Hide toolbar" aria-label="Hide toolbar">
+        <svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg><span>Hide toolbar</span>
+      </button>
+    </div>
+  </div>
+
+  <div id="pop-color" class="pop" role="group" aria-label="Color" hidden>
+    <h4>Color</h4>
+    <div class="swatches">
       <button type="button" class="sw" data-c="#ffffff" aria-label="White color"><i style="background:#fff"></i></button>
       <button type="button" class="sw" data-c="#000000" aria-label="Black color"><i style="background:#000"></i></button>
       <button type="button" class="sw" data-c="#ff453a" aria-label="Red color"><i style="background:#ff453a"></i></button>
@@ -137,38 +206,17 @@
       <button type="button" class="sw" data-c="#32d74b" aria-label="Green color"><i style="background:#32d74b"></i></button>
       <button type="button" class="sw" data-c="#0a84ff" aria-label="Blue color"><i style="background:#0a84ff"></i></button>
       <button type="button" class="sw" data-c="#bf5af2" aria-label="Purple color"><i style="background:#bf5af2"></i></button>
-      <span class="sep"></span>
-      <button type="button" class="tool sz" data-s="0.0028" title="Small" aria-label="Small size"><svg viewBox="0 0 24 24"><circle class="dot" cx="12" cy="12" r="3"/></svg></button>
-      <button type="button" class="tool sz" data-s="0.0048" title="Medium" aria-label="Medium size"><svg viewBox="0 0 24 24"><circle class="dot" cx="12" cy="12" r="4.6"/></svg></button>
-      <button type="button" class="tool sz" data-s="0.0078" title="Large" aria-label="Large size"><svg viewBox="0 0 24 24"><circle class="dot" cx="12" cy="12" r="6.4"/></svg></button>
-      <span class="sep"></span>
-      <button type="button" class="tool" data-b="undo" title="Undo stroke" aria-label="Undo stroke">
-        <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
-      </button>
-      <button type="button" class="tool" data-b="redo" title="Redo stroke" aria-label="Redo stroke">
-        <svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
-      </button>
-      <button type="button" class="tool" data-b="clear" title="Clear board" aria-label="Clear board">
-        <svg viewBox="0 0 24 24"><path d="M4.5 7h15"/><path d="M9.5 7V4.5h5V7"/><path d="m6.5 7 .9 11.6a2 2 0 0 0 2 1.9h5.2a2 2 0 0 0 2-1.9L17.5 7"/><path d="M10 11v6M14 11v6"/></svg>
-      </button>
-      <button type="button" class="tool" data-b="bg" title="Background: dark, white, grid, dots" aria-label="Board background">
-        <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M3.5 9.2h17M3.5 14.8h17M9.2 3.5v17M14.8 3.5v17"/></svg>
-      </button>
-      <span class="sep"></span>
-      <button type="button" class="tool" data-b="paste" title="Paste the image on the Mac clipboard onto the board" aria-label="Paste">
-        <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2.2"/><rect x="9" y="3" width="6" height="4" rx="1.2"/><path d="M9 12h6M9 16h4"/></svg>
-      </button>
-      <button type="button" class="tool" data-b="copy" title="Copy the board to the Mac clipboard" aria-label="Copy board">
-        <svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/></svg>
-      </button>
-      <button type="button" class="tool" data-b="save" title="Save the board on the Mac Desktop" aria-label="Save board">
-        <svg viewBox="0 0 24 24"><path d="M12 4v10"/><path d="m8 10.5 4 4 4-4"/><path d="M5 19h14"/></svg>
-      </button>
     </div>
-    <button type="button" class="tool keep" id="tuck" title="Hide toolbar" aria-label="Hide toolbar">
-      <svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg>
-    </button>
-  </nav>
+  </div>
+
+  <div id="pop-size" class="pop" role="group" aria-label="Size" hidden>
+    <h4>Size</h4>
+    <div class="items one">
+      <button type="button" class="item" data-s="0.0028" aria-label="Small size"><svg viewBox="0 0 24 24"><circle class="f" cx="12" cy="12" r="3"/></svg><span>Small</span></button>
+      <button type="button" class="item" data-s="0.0048" aria-label="Medium size"><svg viewBox="0 0 24 24"><circle class="f" cx="12" cy="12" r="4.6"/></svg><span>Medium</span></button>
+      <button type="button" class="item" data-s="0.0078" aria-label="Large size"><svg viewBox="0 0 24 24"><circle class="f" cx="12" cy="12" r="6.4"/></svg><span>Large</span></button>
+    </div>
+  </div>
 
   <div id="winmenu" role="menu" aria-label="Choose a window" hidden></div>
 

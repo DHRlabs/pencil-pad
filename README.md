@@ -38,9 +38,18 @@ Compatibility follows Apple's own list: [Apple Pencil compatibility](https://sup
 - Pressure and tilt are sent along with every point, so pressure-aware apps respond.
 - Pick a whole screen or a single Mac window as the target.
 
+## The toolbar
+
+One worded row on top holds what you use mid-call; everything else is one tap away under **More**, each with a word.
+
+- **Mouse:** Mouse | Board, Window (the app being targeted; tap it again to choose another window), Show, Annotate, Zoom, Undo, More. While you annotate, Save picture, Next page, and Wipe marks join the row. More holds Redo, Escape, Right-click, Aim, Effects, Other screen, Full screen, and Hide toolbar.
+- **Board:** Mouse | Board, Pen, Eraser, Color, Size, Undo, Next page, the page number, Save all (once you have kept a page), More. Color and Size open a small menu. More holds Marker, Shape, Text, Sticky note, Redo, Clear page, Background, Paste picture, Copy page, Save this page, and Hide toolbar.
+- Hide toolbar leaves a status dot and one arrow that brings the toolbar back. The dot is green while connected.
+
 ## Mouse mode and Board mode
 
 - Mouse mode: the Pencil drives the Mac cursor on the screen or window you picked.
+- If macOS cannot identify a window you pick, the iPad shows a message, keeps the previous target, and leaves the Mac's windows in place.
 - Board mode: the Pencil draws into a Board window on the Mac, and no mouse or key events are sent.
 - Switch modes from the iPad page.
 
@@ -51,14 +60,16 @@ Compatibility follows Apple's own list: [Apple Pencil compatibility](https://sup
 - A plain Mac window that shows only the drawing, so you can share it in a video call.
 - Pen, marker, and eraser, plus shapes (line, arrow, rectangle, ellipse), text labels, and sticky notes.
 - Paste an image from the Mac clipboard onto the board.
-- Copy the board to the clipboard as a PNG, or save it to the Desktop as a PNG.
-- Backgrounds: dark, white, grid, or dots. Undo and redo are on the iPad toolbar.
-- Next page: one tap keeps the page you drew, slides it off to the left, and gives you a fresh one to keep drawing on, on the iPad and in the Board window. Pages pile up on the iPad (a reload keeps them), and Save all writes every page to a new Desktop folder as `Page 01.png`, `Page 02.png`, and so on, plus one `Pages.pdf`.
+- Copy the board to the clipboard as a PNG, or save it to the Desktop as a PNG. If a pasted picture cannot be read, Copy and Save stop and the iPad explains why.
+- Backgrounds: dark, white, grid, or dots. Undo is on the iPad toolbar and redo is under More. Opening More keeps a text or sticky note draft open. Undo and Redo discard the draft.
+- Next page: one tap keeps the page you drew, slides it off to the left, and gives you a fresh one to keep drawing on, on the iPad and in the Board window. Pages pile up on the iPad (a reload keeps them; a page that cannot be stored stays on the board, and the page says so), and Save all writes every page to a new Desktop folder as `Page 01.png`, `Page 02.png`, and so on, plus one `Pages.pdf`.
+- Tabs in the same browser share the kept pages. Save all keeps any pages added during the save. If a pasted picture cannot be read, Save all reports the affected page and keeps the pile.
 
 ## Show mode
 
 - Show streams the target Mac window or screen onto the iPad, so you can see what you are drawing on.
 - Tap Zoom and pinch into part of a screen, and the stream follows the part you zoomed to.
+- The zoom outline can flash when the Pencil returns after 10 seconds away. A dropped tap preserves that timer.
 - The page effects stop while it shows (and on the Board), and the Pencil keeps driving the Mac.
 
 ## Features
@@ -71,9 +82,9 @@ Compatibility follows Apple's own list: [Apple Pencil compatibility](https://sup
 - Board window made for sharing in a video call.
 - Show mode projects a Mac window or screen onto the iPad.
 - Annotate: mark up a Mac window with the Pencil. The marks show on the Mac (and so on a projector or in a shared screen) and on the iPad, and one tap saves a PNG of the window with the marks to the Desktop.
-- Clear the marks with one tap and move on to the next page. Next page does it in one tap: it saves the PNG, then clears the marks with a slide to the left.
+- Clear the marks with one tap and move on to the next page. Next page saves the PNG, then clears the marks with a slide to the left. The iPad reports if the save worked but the Mac did not confirm the clear.
 - Next page in Board mode: keep every page you draw during a call, then save them all at once as PNGs and one PDF.
-- Undo, redo, and Escape buttons send those keys to the Mac.
+- Undo, Redo, and Escape buttons send those keys to the Mac (Redo and Escape are under More).
 - Menu bar app with no Dock icon. It opens at login once it is installed in Applications.
 
 ## The iPad app

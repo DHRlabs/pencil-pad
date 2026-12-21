@@ -14,8 +14,6 @@ final class Client {
     var lastFrame = ProcessInfo.processInfo.systemUptime
     /// The Board window's `pageLoads` when this connection was last asked to replay (-1: never).
     var boardReplayed = -1
-    /// Input messages waiting, in order, for a fresh window frame before the first touch after a quiet spell (nil: none waiting).
-    var held: [Data]?
     /// What this connection must prove it can sign: 32 random bytes, sent in a `challenge` as soon as the socket opens.
     let nonce = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
     var challenged = false
@@ -108,7 +106,9 @@ final class SocketServer {
     }
 
     func start() {
-        let params = NWParameters.tcp
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true  // small input and ping frames go out at once
+        let params = NWParameters(tls: nil, tcp: tcp)
         params.allowLocalEndpointReuse = true
         // Apple's direct link (AWDL) too, so a native iPad app reaches this socket with no shared Wi-Fi network.
         params.includePeerToPeer = true
@@ -159,14 +159,16 @@ final class SocketServer {
         send(c, ["t": "screens", "screens": targets.screens.map(\.json)])
     }
 
-    func pushTarget() {
+    func pushTarget(why: String? = nil) {
         guard let c = active else { return }
-        sendTarget(c)
+        sendTarget(c, why: why)
     }
 
     /// The target, and right behind it, when a choice has been made since this connection last had its marks, the marks of that choice.
-    private func sendTarget(_ c: Client) {
-        send(c, ["t": "target", "target": targetJSON()])
+    private func sendTarget(_ c: Client, why: String? = nil) {
+        var msg: [String: Any] = ["t": "target", "target": targetJSON()]
+        msg["why"] = why
+        send(c, msg)
         if c.annotSynced != targets.generation { syncAnnot(c) }
     }
 
@@ -341,23 +343,27 @@ final class SocketServer {
             var ok = false
             var name = ""
             var bytes = 0
-            if let data = await board.png() {
+            var why: String?
+            do {
+                let data = try await board.png()
                 bytes = data.count
                 if what == "save" {
-                    do {
-                        // Off the main thread: the first write to the Desktop can sit behind a permission prompt.
-                        name = try await Task.detached { try Self.saveToDesktop(data) }.value
-                        ok = true
-                    } catch {
-                        log.error("board: save failed: \(error.localizedDescription, privacy: .public)")
-                    }
+                    // The first write to the Desktop can sit behind a permission prompt.
+                    name = try await Task.detached { try Self.saveToDesktop(data) }.value
+                    ok = true
                 } else {
                     NSPasteboard.general.clearContents()
                     ok = NSPasteboard.general.setData(data, forType: .png)
                 }
+            } catch BoardWindow.RenderError.missingPicture {
+                why = "A pasted picture could not be read"
+            } catch {
+                log.error("board \(what, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
             log.notice("board \(what, privacy: .public): \(ok ? "ok" : "failed", privacy: .public), \(bytes) bytes")
-            send(c, ["t": "board", "op": "done", "what": what, "ok": ok, "name": name])
+            var reply: [String: Any] = ["t": "board", "op": "done", "what": what, "ok": ok, "name": name]
+            reply["why"] = why
+            send(c, reply)
         }
     }
 
@@ -404,10 +410,15 @@ final class SocketServer {
         case "save":
             guard let saving = pageSave, saving.client == c.id, saving.rid == rid else { return }
             pageSave = nil
-            guard let n = Self.integer(msg["n"], in: 1...10000), (0..<n).allSatisfy({ saving.pages[$0]?.isEmpty == false }) else {
+            guard let n = Self.integer(msg["n"], in: 1...10000), saving.pages.count == n,
+                  (0..<n).allSatisfy({ saving.pages[$0]?.isEmpty == false }) else {
                 done(["ok": false, "why": "The pages did not all reach the Mac; nothing was saved"])
                 return
             }
+            // The save was heard whole (every page, the count, this request). It only writes if this connection is still the one
+            // that asked when the pages are drawn: a dropped or replaced iPad never gets a folder it did not hear about.
+            let asker = c.id
+            func stillAsked() -> Bool { !c.ended && active?.id == asker }
             Task {
                 guard board.loaded else {
                     done(["ok": false, "why": "The Board window is not ready; nothing was saved"])
@@ -415,11 +426,19 @@ final class SocketServer {
                 }
                 var pngs: [Data] = []
                 for i in 0..<n {
-                    guard let data = await board.png(of: saving.pages[i] ?? []) else {
+                    do {
+                        pngs.append(try await board.png(of: saving.pages[i] ?? []))
+                    } catch BoardWindow.RenderError.missingPicture {
+                        done(["ok": false, "why": "A pasted picture on page \(i + 1) could not be read; nothing was saved"])
+                        return
+                    } catch {
                         done(["ok": false, "why": "Page \(i + 1) could not be drawn; nothing was saved"])
                         return
                     }
-                    pngs.append(data)
+                    guard stillAsked() else {
+                        log.notice("pages save: client \(asker) is gone; nothing written")
+                        return
+                    }
                 }
                 do {
                     let name = try await Task.detached { try Self.savePagesToDesktop(pngs) }.value
@@ -492,7 +511,6 @@ final class SocketServer {
         log.notice("client \(c.id) connected from \(String(describing: conn.endpoint), privacy: .public)")
         conn.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated {
-                log.debug("client \(c.id) connection state: \(String(describing: state), privacy: .public)")
                 switch state {
                 case .ready: self?.sendChallenge(c)
                 case .failed(let error): self?.end(c, reason: "failed: \(error)", closeFrame: false)
@@ -622,20 +640,6 @@ final class SocketServer {
         }
         guard c === active else { return }
 
-        // The first touch after a quiet spell waits for a fresh read of a window target's frame (a window may have moved
-        // while nothing was reading it), and input behind it waits in order. Pings and everything else go on as usual.
-        if c.held != nil, t != "ping" { c.held?.append(data); return }
-        if t == "down", !pencilActive, targets.current.id == "window" {
-            c.held = [data]
-            log.notice("follow: first touch after a quiet spell; reading the window's frame before it")
-            targets.refreshFrame { [weak self] in self?.releaseHeld(c) }
-            Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(150))  // never wait longer than this for a slow app
-                self?.releaseHeld(c)
-            }
-            return
-        }
-
         /// Wire numbers; anything missing or non-finite counts as absent.
         func num(_ key: String) -> Double? {
             guard let value = (msg[key] as? NSNumber)?.doubleValue, value.isFinite else { return nil }
@@ -644,33 +648,38 @@ final class SocketServer {
         // A window target follows its window. Its frame is read in the background (never on this thread) and applied
         // when the answer comes back; the periodic tick keeps it fresh even with no hover.
         if t == "hover" { targets.followWindow() }
-        // The Pencil coming back after 10 s away, while zoomed, shows where the iPad is looking.
-        if t == "hover" || t == "down" || t == "move" || t == "up" {
+        func recordPencilContact() -> Bool {
             let now = ProcessInfo.processInfo.systemUptime
-            if t == "hover" || t == "down", now - lastContact > 10 { outline.flash() }
+            let returning = now - lastContact > 10
             lastContact = now
             if !pencilActive {
                 pencilActive = true
                 if targets.current.id == "window" { log.notice("follow: Pencil active again; background window reads resumed") }
             }
+            return returning
         }
+        let returningPencil = (t == "hover" || t == "move" || t == "up") && recordPencilContact()
         let x = num("x"), y = num("y")
-        let at = x.flatMap { x in y.map { y in targets.current.point(x: x, y: y) } }
+        func point() -> CGPoint? { x.flatMap { x in y.map { y in targets.current.point(x: x, y: y) } } }
         let pressure = num("p") ?? 0
         let tilt = (num("tx") ?? 0, num("ty") ?? 0)
 
         switch t {
         case "hover":
-            if let at { pen.hover(at) }
+            if returningPencil { outline.flash() }
+            if let at = point() { pen.hover(at) }
         case "down":
-            if let at, let x, let y {
-                pen.down(at, page: CGPoint(x: x, y: y), target: targets.current, region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
-                         pressure: pressure, tilt: tilt, right: msg["b"] as? String == "right")
-            }
+            guard let x, let y, msg["gen"] == nil || num("gen").flatMap({ Int(exactly: $0) }) == targets.generation else { return }
+            if pen.held != nil { pen.release(reason: "down arrived while button held") }
+            guard targets.refreshFrameForDown() else { return }
+            if recordPencilContact() { outline.flash() }
+            pen.down(targets.current.point(x: x, y: y), page: CGPoint(x: x, y: y), target: targets.current,
+                     region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
+                     pressure: pressure, tilt: tilt, right: msg["b"] as? String == "right")
         case "move":
-            if let at { pen.move(at, pressure: pressure, tilt: tilt) }
+            if let at = point() { pen.move(at, pressure: pressure, tilt: tilt) }
         case "up":
-            if let at { pen.up(at) } else { pen.release(reason: "up without coordinates") }
+            if let at = point() { pen.up(at) } else { pen.release(reason: "up without coordinates") }
             targets.publishDeferredFrame()  // a resize seen while the button was held
         case "target":
             targets.followWindow(force: true)  // a fresh read is on its way; a resize is pushed when it lands
@@ -680,13 +689,13 @@ final class SocketServer {
                 if msg["pick"] != nil {
                     // A pick that is not a whole number cannot name a listed window: nothing changes.
                     if let n = num("pick").flatMap({ Int(exactly: $0) }) {
-                        targets.pick(window: n, asker: c.asker) { [weak self] _ in self?.replyTarget(c) }
+                        targets.pick(window: n, asker: c.asker) { [weak self] choice in self?.replyTarget(c, why: choice.why) }
                     } else {
                         log.error("client \(c.id): window pick is not a whole number")
                         replyTarget(c)
                     }
                 } else {
-                    targets.selectFrontWindow(asker: c.asker) { [weak self] _ in self?.replyTarget(c) }
+                    targets.selectFrontWindow(asker: c.asker) { [weak self] choice in self?.replyTarget(c, why: choice.why) }
                 }
             } else {
                 if let id = msg["id"] as? String { targets.select(id) }
@@ -760,21 +769,13 @@ final class SocketServer {
         return UInt16(truncatingIfNeeded: rev)
     }
 
-    /// The fresh frame is in (or the wait ran out): the touch that waited, and what came behind it, go through in order.
-    private func releaseHeld(_ c: Client) {
-        guard let held = c.held else { return }
-        c.held = nil
-        pencilActive = true
-        for data in held where !c.ended { handle(c, data) }
-    }
-
-    private func replyTarget(_ c: Client) {
+    private func replyTarget(_ c: Client, why: String? = nil) {
         guard !c.ended else { return }
-        sendTarget(c)
+        sendTarget(c, why: why)
     }
 
     private func sendChallenge(_ c: Client) {
-        guard !c.ended, !c.challenged else { return }
+        guard !c.ended, !c.authed, !c.challenged else { return }
         c.challenged = true
         send(c, ["t": "challenge", "nonce": c.nonce.base64EncodedString()])
     }
