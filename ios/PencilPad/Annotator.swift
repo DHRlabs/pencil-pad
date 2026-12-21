@@ -34,6 +34,7 @@ final class Annotator {
     @ObservationIgnored private var last: [Double]?
     @ObservationIgnored private var flushItem: DispatchWorkItem?
     @ObservationIgnored private var save: (rid: Int, next: Bool, item: DispatchWorkItem)?
+    @ObservationIgnored private var clearing: (saved: String, item: DispatchWorkItem)?
     @ObservationIgnored private var rid = 0
 
     var isLive: Bool { live != nil }
@@ -76,6 +77,7 @@ final class Annotator {
 
     func notReady() {
         ready = false
+        finishClear(confirmed: false)
         ui()
     }
 
@@ -83,6 +85,7 @@ final class Annotator {
     func macLost() {
         ready = false
         if let s = save { s.item.cancel(); save = nil; saving = false; toast("Connection lost during the save", false) }
+        finishClear(confirmed: false)
         ui()
     }
 
@@ -110,7 +113,7 @@ final class Annotator {
         ui()
     }
 
-    /// Save; with `next`, a save that worked is followed by Clear and the marks slide off to the left.
+    /// Next page saves the picture and waits for the Mac to confirm zero marks.
     func saveMarks(next: Bool) {
         guard isReady(), ready else { toast("Not connected to the Mac", false); return }
         guard save == nil else { return }
@@ -128,6 +131,14 @@ final class Annotator {
         save = (rid, next, item)
         saving = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: item)
+    }
+
+    private func finishClear(confirmed: Bool) {
+        guard let clear = clearing else { return }
+        clear.item.cancel()
+        clearing = nil
+        saving = false
+        toast(confirmed ? clear.saved : "\(clear.saved). The marks were not confirmed cleared", false)
     }
 
     // MARK: Pencil. Points are 0 to 1 of the window.
@@ -226,23 +237,34 @@ final class Annotator {
             guard let s = save, s.rid == jint(m["rid"]) else { return }
             s.item.cancel()
             save = nil
-            saving = false
-            let ok = m["ok"] as? Bool == true
-            toast(ok ? "Saved to Desktop: \((m["name"] as? String) ?? "PencilPad Annotation.png")" : ((m["why"] as? String) ?? "Save failed"), false)
-            if s.next, ok, ready, jint(m["gen"]) == gen() {   // the same marks and the same window that were saved
-                slideOff()
-                wipe()
-                ready = false   // the Mac answers with its (now empty) marks
+            let saved = "Saved to Desktop: \((m["name"] as? String) ?? "PencilPad Annotation.png")"
+            if m["ok"] as? Bool != true {
+                saving = false
+                toast(m["why"] as? String ?? "Save failed", false)
+            } else if s.next, ready, jint(m["gen"]) == gen() {
+                let item = DispatchWorkItem { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.finishClear(confirmed: false)
+                        self.reconnect()
+                    }
+                }
+                clearing = (saved, item)
+                ready = false
+                toast("Clearing marks…", true)
                 frame(["op": "clear"])
-                ui()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: item)
             } else {
-                ui()
+                saving = false
+                toast(s.next ? "\(saved). The marks were not cleared" : saved, false)
             }
+            ui()
             return
         }
         guard jint(m["gen"]) == gen() else { return }   // about a target choice this side is not showing
         switch op {
         case "reset":   // the Mac's marks follow, whole, ended by `synced`
+            if clearing != nil { slideOff() }
             wipe()
             ready = false
             ui()
@@ -257,6 +279,7 @@ final class Annotator {
                 break
             }
             ready = true
+            finishClear(confirmed: marks.items.isEmpty)
             ui()
         case "drop":   // the Mac took no part in this stroke: it comes back out
             if m["kind"] as? String == "dup" { break }   // it already holds a stroke with this id, the one drawn first: that one stays

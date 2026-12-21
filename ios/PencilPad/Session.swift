@@ -492,6 +492,7 @@ final class Session {
             screens = Self.parseScreens(m["screens"])
         case "target":
             setTarget(Self.parseTarget(m["target"]))
+            if let why = m["why"] as? String { showToast(why) }
         case "windows":
             showWindows(m["list"])
         case "show":
@@ -511,8 +512,7 @@ final class Session {
         }
     }
 
-    /// The Mac's challenge: HMAC-SHA256 with the token's UTF-8 bytes as the key and the nonce as the message. The token itself
-    /// is never sent, so a Mac that is not the real one (a look-alike on the direct link) learns nothing it can use.
+    /// The WebSocket hello sends an HMAC of the Mac's nonce keyed by the pairing token.
     private func answerChallenge(_ nonce: String?) {
         guard !answered, !ready, let token = pairing?.token,
               let bytes = nonce.flatMap({ Data(base64Encoded: $0) }), bytes.count >= 16 else { return }
@@ -1090,9 +1090,9 @@ final class Session {
     }
 
     private func sendDown(_ X: Double, _ Y: Double, _ p: Double) {
-        guard inputAllowed else { return }
+        guard inputAllowed, let gen = target?.gen else { return }
         let b = rightArmed ? "right" : "left"
-        send(#"{"t":"down","x":\#(X),"y":\#(Y),"p":\#(p),"tx":\#(tx),"ty":\#(ty),"b":"\#(b)"}"#)
+        send(#"{"t":"down","x":\#(X),"y":\#(Y),"p":\#(p),"tx":\#(tx),"ty":\#(ty),"b":"\#(b)","gen":\#(gen)}"#)
         stroke = true
         lastX = X
         lastY = Y

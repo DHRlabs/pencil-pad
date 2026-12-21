@@ -16,6 +16,7 @@ final class BoardController {
     private static let textSizes: [Double: Double] = [0.0028: 0.032, 0.0048: 0.048, 0.0078: 0.075]
     private static let noteH = 0.16, noteW = (0.16 * 9 / 16 * 1e5).rounded() / 1e5
     private static let split = 40000, pasteFit = 0.8
+    private static let exportNames = ["copy": "Copy", "save": "Save", "pages": "Save all"]
 
     struct Editing: Equatable, Hashable {
         let kind: String        // "text" or "note"
@@ -56,7 +57,6 @@ final class BoardController {
     @ObservationIgnored var slideOff: () -> Void = {}
     @ObservationIgnored var onEditing: () -> Void = {}
 
-    @ObservationIgnored private var pile: [[[String: Any]]] = []
     @ObservationIgnored private var liveId: Int?
     @ObservationIgnored private var pending: [[Double]] = []
     @ObservationIgnored private var erasing = false
@@ -74,7 +74,7 @@ final class BoardController {
     @ObservationIgnored private var replayAnswered = false
     @ObservationIgnored private var pendingExport: (what: String, item: DispatchWorkItem)?
     @ObservationIgnored private var pendingSave: DispatchWorkItem?
-    @ObservationIgnored private var pagesSaving: (rid: Int, kept: Int, item: DispatchWorkItem)?
+    @ObservationIgnored private var pagesSaving: (rid: Int, kept: [URL], count: Int, item: DispatchWorkItem)?
     @ObservationIgnored private var pagesRid = 0
     // Pictures
     @ObservationIgnored private var images: [String: UIImage] = [:]
@@ -86,8 +86,7 @@ final class BoardController {
         if let s = d.string(forKey: "pencilpad.bshape"), BoardLimits.shapes.contains(s) { shapeKind = s }
         if let c = d.string(forKey: "pencilpad.bcolor"), Self.colors.contains(c) { color = c }
         if let v = d.object(forKey: "pencilpad.bsize") as? Double, Self.sizes.contains(where: { $0.value == v }) { size = v }
-        pile = BoardStore.loadPages()
-        pileCount = pile.count
+        pileCount = (try? BoardStore.keptPages().count) ?? 0
         // The board survives launches: restore the snapshot, closing any stroke that was open.
         if let saved = BoardStore.loadBoard() {
             for o in saved { model.apply(o) }
@@ -196,11 +195,15 @@ final class BoardController {
         case "pasted":
             if m["ok"] as? Bool == true { placeImage(m) } else { toast((m["why"] as? String) ?? "Nothing to paste", false) }
         case "done":
-            if m["what"] as? String == "save" { pendingSave?.cancel(); pendingSave = nil }
-            if m["what"] as? String == "copy" {
-                toast(m["ok"] as? Bool == true ? "Copied to Mac clipboard" : "Copy failed", false)
-            } else {
-                toast(m["ok"] as? Bool == true ? "Saved to Desktop: \((m["name"] as? String) ?? "PencilPad Board.png")" : "Save failed", false)
+            switch m["what"] as? String {
+            case "save":
+                pendingSave?.cancel()
+                pendingSave = nil
+                toast(m["ok"] as? Bool == true ? "Saved to Desktop: \((m["name"] as? String) ?? "PencilPad Board.png")" : (m["why"] as? String ?? "Save failed"), false)
+            case "copy":
+                toast(m["ok"] as? Bool == true ? "Copied to Mac clipboard" : (m["why"] as? String ?? "Copy failed"), false)
+            default:
+                break
             }
         default:
             break
@@ -212,12 +215,23 @@ final class BoardController {
         saving.item.cancel()
         pagesSaving = nil
         guard m["ok"] as? Bool == true else { toast((m["why"] as? String) ?? "Save failed", false); return }
-        pile.removeFirst(min(saving.kept, pile.count))   // pages kept while it saved stay in the pile
-        pileCount = pile.count
-        do { try BoardStore.replacePages(pile) } catch { toast("Pages could not be kept on this iPad. Save all soon so none are lost", false) }
+        guard jint(m["n"]) == saving.count, let name = m["name"] as? String, !name.isEmpty else {
+            toast("The Mac did not confirm the expected pages. Your pages are still on this iPad", false)
+            return
+        }
+        var remaining = 0
+        for url in saving.kept {
+            do {
+                try FileManager.default.removeItem(at: url)
+                pileCount -= 1
+            } catch {
+                remaining += 1
+            }
+        }
         revision += 1
-        let n = jint(m["n"]) ?? 0
-        toast("Saved \(n) page\(n == 1 ? "" : "s") to Desktop: \((m["name"] as? String) ?? "")", false)
+        let n = saving.count
+        let saved = "Saved \(n) page\(n == 1 ? "" : "s") to Desktop: \(name)"
+        toast(remaining == 0 ? saved : "\(saved). Some exported pages are still in the iPad’s list", false)
     }
 
     /// The socket is gone: what the Mac window is doing now is unknown until the next hello brings a state.
@@ -225,7 +239,11 @@ final class BoardController {
         stateOnConn = false
         replayAnswered = false
         boardOpen = nil
-        if let p = pendingExport { p.item.cancel(); pendingExport = nil }
+        if let p = pendingExport {
+            p.item.cancel()
+            pendingExport = nil
+            toast("Connection lost before \(Self.exportNames[p.what] ?? p.what) could start", false)
+        }
         if let s = pendingSave { s.cancel(); pendingSave = nil; toast("Connection lost during the save", false) }
         if let p = pagesSaving { p.item.cancel(); pagesSaving = nil; toast("Connection lost during the save", false) }
         revision += 1
@@ -239,8 +257,13 @@ final class BoardController {
         guard isReady() else { toast("Not connected to the Mac", false); return }
         if what == "save", pendingSave != nil { return }
         if what == "pages", pagesSaving != nil { return }
+        if let p = pendingExport {
+            if p.what != what {
+                toast("Still opening the board for \(Self.exportNames[p.what] ?? p.what). Try again in a moment", false)
+            }
+            return
+        }
         if exportReady { sendExport(what); return }
-        pendingExport?.item.cancel()
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 self?.pendingExport = nil
@@ -278,11 +301,19 @@ final class BoardController {
     func saveAll() { exportBoard("pages") }
 
     private func sendPages() {
-        var list = pile
-        let kept = list.count
+        let kept: [URL]
+        var list: [[[String: Any]]]
+        do {
+            kept = try BoardStore.keptPages()
+            list = try kept.map(BoardStore.loadPage)
+        } catch {
+            toast("Your kept pages could not be read. Nothing was saved", false)
+            return
+        }
+        pileCount = kept.count
         if !model.items.isEmpty { list.append(model.toOps()) }
         guard !list.isEmpty else { toast("No pages to save", false); return }
-        pagesRid += 1
+        pagesRid = pagesRid == Int(Int32.max) ? 1 : pagesRid + 1
         let rid = pagesRid
         func frame(_ o: [String: Any]) {
             if let data = try? JSONSerialization.data(withJSONObject: o), let text = String(data: data, encoding: .utf8) { send(text) }
@@ -311,7 +342,7 @@ final class BoardController {
                 self?.toast("The Mac did not confirm the save", false)
             }
         }
-        pagesSaving = (rid, kept, item)
+        pagesSaving = (rid, kept, list.count, item)
         DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: item)
     }
 
@@ -320,10 +351,12 @@ final class BoardController {
     func nextPage() {
         guard !model.items.isEmpty else { toast("This page is empty", false); return }
         lift()   // an open stroke or shape ends on this page
-        let ops = model.toOps(), n = pile.count
-        pile.append(ops)
-        pileCount = pile.count
-        do { try BoardStore.savePage(n, ops) } catch { toast("Pages could not be kept on this iPad. Save all soon so none are lost", false) }
+        do {
+            pileCount = try BoardStore.savePage(model.toOps())
+        } catch {
+            toast("This page could not be kept on this iPad, so it stays on the board", false)
+            return
+        }
         slideOff()
         inkOp(["op": "next"])   // the Mac window slides its copy off and empties too
         saveNow()

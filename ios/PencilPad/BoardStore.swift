@@ -25,24 +25,41 @@ enum BoardStore {
         try JSONSerialization.data(withJSONObject: ops).write(to: boardFile, options: .atomic)
     }
 
-    static func loadPages() -> [[[String: Any]]] {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: pagesFolder.path) else { return [] }
-        return names.filter { $0.hasPrefix("page-") && $0.hasSuffix(".json") }.sorted().compactMap { name in
-            guard let data = try? Data(contentsOf: pagesFolder.appendingPathComponent(name)) else { return nil }
-            return (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+    static func keptPages() throws -> [URL] {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: pagesFolder, includingPropertiesForKeys: nil)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        } catch CocoaError.fileNoSuchFile {
+            return []
         }
+        return files.compactMap { url in
+            pageIndex(url).map { (index: $0, url: url) }
+        }.sorted { $0.index < $1.index }.map(\.url)
     }
 
-    private static func name(_ n: Int) -> String { String(format: "page-%06d.json", n) }
+    private static func pageIndex(_ url: URL) -> Int? {
+        let stem = url.deletingPathExtension().lastPathComponent
+        guard url.pathExtension == "json", stem.hasPrefix("page-") else { return nil }
+        return Int(stem.dropFirst(5))
+    }
 
-    static func savePage(_ n: Int, _ ops: [[String: Any]]) throws {
+    static func loadPage(_ url: URL) throws -> [[String: Any]] {
+        let data = try Data(contentsOf: url)
+        guard let ops = try JSONSerialization.jsonObject(with: data) as? [[String: Any]], !ops.isEmpty else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return ops
+    }
+
+    /// Append without renumbering the pages that an in-flight export may still need to remove.
+    static func savePage(_ ops: [[String: Any]]) throws -> Int {
         try ensure(pagesFolder)
-        try JSONSerialization.data(withJSONObject: ops).write(to: pagesFolder.appendingPathComponent(name(n)), options: .atomic)
-    }
-
-    /// Rewrites the whole pile (after a Save all took the first pages out of it).
-    static func replacePages(_ pages: [[[String: Any]]]) throws {
-        try? FileManager.default.removeItem(at: pagesFolder)
-        for (n, ops) in pages.enumerated() { try savePage(n, ops) }
+        let pages = try keptPages()
+        let index = (pages.last.flatMap(pageIndex) ?? -1) + 1
+        let url = pagesFolder.appendingPathComponent(String(format: "page-%06lld.json", Int64(index)))
+        try JSONSerialization.data(withJSONObject: ops).write(to: url, options: .atomic)
+        return pages.count + 1
     }
 }

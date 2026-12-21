@@ -623,7 +623,7 @@ final class SocketServer {
                 return
             }
             if let proof = msg["proof"] as? String {
-                // The native app never sends the token: it signs the nonce with it.
+                // The native WebSocket client proves the token by authenticating the challenge.
                 if Self.proofIsValid(proof, nonce: c.nonce, challenged: c.challenged) {
                     c.version = Self.integer(msg["v"], in: 0...2) == 2 ? 2 : 1
                     authenticate(c)
