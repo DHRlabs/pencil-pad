@@ -71,6 +71,26 @@ final class SocketServer {
     /// The Pencil has reached the Mac in the last few seconds: only then is a window target's frame read in the background.
     private var pencilActive = false
     private static let quietAfter: TimeInterval = 5
+    /// How an `up` arrived while a covered window was being brought forward for a pen-down.
+    private enum PendingUp: Equatable {
+        case at(x: Double, y: Double)
+        case release
+    }
+    /// A pen-down waiting for a covered window target to come forward before posting the click.
+    private struct PendingDown {
+        let id: Int
+        let clientID: Int
+        let generation: Int
+        let x: Double
+        let y: Double
+        let pressure: Double
+        let tilt: (Double, Double)
+        let right: Bool
+        var moves: [(x: Double, y: Double, pressure: Double, tilt: (Double, Double))] = []
+        var up: PendingUp?
+    }
+    private var pendingDown: PendingDown?
+    private var nextDownID = 0
     /// The one authenticated client. While there is one, App Nap is held off so input never lags.
     private(set) var active: Client? {
         didSet {
@@ -94,6 +114,7 @@ final class SocketServer {
             self?.projection.retarget()
         }
         targets.onChoice = { [weak self] in  // every choice, even one that picked the same bounds again: its marks and its picture start over
+            self?.cancelPendingDown()
             self?.annotation.targetChosen()
             self?.projection.choose()
         }
@@ -541,6 +562,7 @@ final class SocketServer {
         c.asker.leave()  // this client's picks still waiting on an app must not raise a window for nobody (the menu's are not touched)
         if active === c {
             active = nil
+            cancelPendingDown()
             pen.release(reason: "client \(c.id) \(reason)")
             outline.reset()
             projection.hide()
@@ -576,7 +598,7 @@ final class SocketServer {
             if targets.current.id == "window" { log.notice("follow: Pencil quiet for \(Int(Self.quietAfter)) s; background window reads paused") }
         }
         targets.publishDeferredFrame()  // a held button was released some other way (the silence watchdog, a lost lift)
-        if pencilActive { targets.followWindow() }  // keeps a window target's frame fresh while the Pencil is in use
+        if pendingDown == nil, pencilActive { targets.followWindow() }  // keeps a window target's frame fresh while the Pencil is in use
         let silent = now - c.lastFrame
         if silent >= Self.idleLimit {
             // A logged-in client silent for 10 s is gone; end() releases any held button first.
@@ -614,20 +636,6 @@ final class SocketServer {
             guard let value = (msg[key] as? NSNumber)?.doubleValue, value.isFinite else { return nil }
             return value
         }
-        // A window target follows its window. Its frame is read in the background (never on this thread) and applied
-        // when the answer comes back; the periodic tick keeps it fresh even with no hover.
-        if t == "hover" { targets.followWindow() }
-        func recordPencilContact() -> Bool {
-            let now = ProcessInfo.processInfo.systemUptime
-            let returning = now - lastContact > 10
-            lastContact = now
-            if !pencilActive {
-                pencilActive = true
-                if targets.current.id == "window" { log.notice("follow: Pencil active again; background window reads resumed") }
-            }
-            return returning
-        }
-        let returningPencil = (t == "hover" || t == "move" || t == "up") && recordPencilContact()
         let x = num("x"), y = num("y")
         func point() -> CGPoint? { x.flatMap { x in y.map { y in targets.current.point(x: x, y: y) } } }
         let pressure = num("p") ?? 0
@@ -635,22 +643,68 @@ final class SocketServer {
 
         switch t {
         case "hover":
-            if returningPencil { outline.flash() }
+            if let pending = pendingDown {
+                // After a quick tap lifted, wait for its raise to settle instead of moving the cursor ahead of the click.
+                if pending.up != nil { return }
+                // A hover with no lift seen means the lift was lost; drop the pending click and follow the hover.
+                cancelPendingDown()
+            }
+            targets.followWindow()
+            if recordPencilContact() { outline.flash() }
             if let at = point() { pen.hover(at) }
         case "down":
             guard let x, let y, msg["gen"] == nil || num("gen").flatMap({ Int(exactly: $0) }) == targets.generation else { return }
+            cancelPendingDown()
             if pen.held != nil { pen.release(reason: "down arrived while button held") }
-            guard targets.refreshFrameForDown() else { return }
-            if recordPencilContact() { outline.flash() }
-            pen.down(targets.current.point(x: x, y: y), page: CGPoint(x: x, y: y), target: targets.current,
-                     region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
-                     pressure: pressure, tilt: tilt, right: msg["b"] as? String == "right")
+            let right = msg["b"] as? String == "right"
+            let ignored = ignoredOverlayWindowIDs()
+            switch targets.prepareForDown(x: x, y: y, ignoring: ignored) {
+            case .unavailable:
+                return
+            case .ready:
+                if recordPencilContact() { outline.flash() }
+                pen.down(targets.current.point(x: x, y: y), page: CGPoint(x: x, y: y), target: targets.current,
+                         region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
+                         pressure: pressure, tilt: tilt, right: right)
+            case .covered:
+                nextDownID += 1
+                let id = nextDownID
+                pendingDown = PendingDown(id: id, clientID: c.id, generation: targets.generation,
+                                          x: x, y: y, pressure: pressure, tilt: tilt, right: right)
+                targets.bringForwardForDown(x: x, y: y, ignoring: ignored, asker: c.asker) { [weak self] outcome in
+                    self?.finishPendingDown(c, id: id, outcome: outcome)
+                }
+            }
         case "move":
+            if var pending = pendingDown {
+                if pending.up == nil, let x, let y {
+                    let move = (x: x, y: y, pressure: pressure, tilt: tilt)
+                    if pending.moves.count < 128 {
+                        pending.moves.append(move)
+                    } else {
+                        pending.moves[127] = move
+                    }
+                    pendingDown = pending
+                }
+                return
+            }
+            guard pen.held != nil else { return }
+            _ = recordPencilContact()
             if let at = point() { pen.move(at, pressure: pressure, tilt: tilt) }
         case "up":
+            if var pending = pendingDown {
+                if pending.up == nil {
+                    pending.up = (x != nil && y != nil) ? .at(x: x!, y: y!) : .release
+                    pendingDown = pending
+                }
+                return
+            }
+            guard pen.held != nil else { return }
+            _ = recordPencilContact()
             if let at = point() { pen.up(at) } else { pen.release(reason: "up without coordinates") }
             targets.publishDeferredFrame()  // a resize seen while the button was held
         case "target":
+            cancelPendingDown()
             targets.followWindow(force: true)  // a fresh read is on its way; a resize is pushed when it lands
             // Every request is answered with the target, even when nothing changed, so the page stays in sync.
             // Choosing a window talks to other apps, so its answer comes when that is done; the rest answer now.
@@ -704,10 +758,13 @@ final class SocketServer {
         case "ping":
             send(c, ["t": "pong"])
         case "board":
+            cancelPendingDown()
             handleBoard(c, msg)
         case "ink":
+            cancelPendingDown()
             forwardInk(msg)
         case "annot":
+            cancelPendingDown()
             handleAnnot(c, msg)
         case "pages":
             handlePages(c, msg)
@@ -715,6 +772,68 @@ final class SocketServer {
             break
         default:
             log.debug("client \(c.id): unknown message \(t, privacy: .public)")
+        }
+    }
+
+    /// Records accepted Pencil contact and returns true when the Pencil came back after more than 10 seconds away.
+    private func recordPencilContact() -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let returning = now - lastContact > 10
+        lastContact = now
+        if !pencilActive {
+            pencilActive = true
+            if targets.current.id == "window" { log.notice("follow: Pencil active again; background window reads resumed") }
+        }
+        return returning
+    }
+
+    /// PencilPad's own click-through overlays (the zoom outline and Annotate marks), ignored when checking if a window is covered.
+    private func ignoredOverlayWindowIDs() -> Set<CGWindowID> {
+        var ids = Set<CGWindowID>()
+        if let id = outline.windowID { ids.insert(id) }
+        if let id = annotation.overlayWindowID { ids.insert(id) }
+        return ids
+    }
+
+    /// Drops an in-flight pen-down raise without posting a click or toast.
+    private func cancelPendingDown() {
+        guard pendingDown != nil else { return }
+        pendingDown = nil
+        targets.cancelPendingDownRaise()
+    }
+
+    /// Completes or drops a pen-down after raising a covered window target.
+    private func finishPendingDown(_ c: Client, id: Int, outcome: DownRaiseOutcome) {
+        guard let pending = pendingDown, pending.id == id, pending.clientID == c.id, !c.ended, c === active else { return }
+        pendingDown = nil
+        switch outcome {
+        case .cancelled:
+            return
+        case .failed:
+            log.notice("down dropped: target window \(self.targets.current.name, privacy: .public) could not be brought forward")
+            send(c, ["t": "toast", "why": "The window could not be brought forward"])
+            return
+        case .ready:
+            guard pending.generation == targets.generation else { return }
+            if pen.held != nil { pen.release(reason: "pending down finished while button held") }
+            if recordPencilContact() { outline.flash() }
+            let target = targets.current
+            pen.down(target.point(x: pending.x, y: pending.y), page: CGPoint(x: pending.x, y: pending.y),
+                     target: target, region: outline.region ?? CGRect(x: 0, y: 0, width: 1, height: 1),
+                     pressure: pending.pressure, tilt: pending.tilt, right: pending.right)
+            for m in pending.moves {
+                pen.move(target.point(x: m.x, y: m.y), pressure: m.pressure, tilt: m.tilt)
+            }
+            switch pending.up {
+            case nil:
+                break
+            case .at(let ux, let uy):
+                pen.up(target.point(x: ux, y: uy))
+                targets.publishDeferredFrame()
+            case .release:
+                pen.release(reason: "up without coordinates")
+                targets.publishDeferredFrame()
+            }
         }
     }
 

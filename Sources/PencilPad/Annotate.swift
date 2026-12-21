@@ -348,6 +348,11 @@ final class Annotation: NSObject {
 
     /// Marks on show.
     var strokes: Int { store.count }
+    /// The window server's number for the marks overlay panel, when it exists and has one.
+    var overlayWindowID: CGWindowID? {
+        guard let n = panel?.windowNumber, n > 0 else { return nil }
+        return CGWindowID(n)
+    }
 
     private let targets: Targets
     private var store = MarkStore()

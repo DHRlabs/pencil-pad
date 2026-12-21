@@ -27,6 +27,11 @@ final class RegionOutline {
     private var fade: Task<Void, Never>?
     /// The zoomed part of the target, 0 to 1 of it; nil while the whole target is shown. Kept after the outline fades.
     private(set) var region: CGRect?
+    /// The window server's number for the outline panel, when it has one.
+    var windowID: CGWindowID? {
+        let n = panel.windowNumber
+        return n > 0 ? CGWindowID(n) : nil
+    }
 
     init(targets: Targets) {
         self.targets = targets
