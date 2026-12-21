@@ -1,6 +1,6 @@
-# PencilPad for iPad: App Store submission pack
+# PencilPad for iPad App Store submission guide
 
-Free, iPad only, iPadOS 17 or later. Bundle id `com.dhrlabs.pencilpad.ipad`, team `V6B57939MJ`, version 0.1.0 build 1 (set `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `ios/PencilPad.xcodeproj` before each upload).
+PencilPad is iPad only and targets iPadOS 17 or later. The Xcode project uses bundle ID `com.dhrlabs.pencilpad.ipad`, version 0.1.0, and build 1. Select the signing team locally for a signed build.
 
 ## 1. Listing
 
@@ -47,28 +47,25 @@ The first release of PencilPad for iPad.
 
 **Support URL**: https://github.com/DHRlabs/pencil-pad
 **Marketing URL**: https://github.com/DHRlabs/pencil-pad
-**Privacy Policy URL**: https://github.com/DHRlabs/pencil-pad/blob/main/docs/PRIVACY.md
-**Copyright**: set by the owner.
+**Privacy policy**: Publish [the policy](PRIVACY.md) at a public URL and verify that it opens before adding it to the listing.
 
 ## 2. Price and age
 
-Price: Free, no in-app purchases, no subscriptions. Age rating: 4+ (answer No to every content question).
+Price: Free, with no in-app purchases or subscriptions. Complete the age-rating questionnaire using the shipping build.
 
 ## 3. App Privacy
 
 Data Not Collected. The app has no analytics or third-party code. `ios/PencilPad/PrivacyInfo.xcprivacy` declares no tracking, no collected data types, and two required-reason APIs: UserDefaults (CA92.1) and system uptime (35F9.1, elapsed time).
 
-Export compliance: the app uses Apple's CryptoKit only to sign the Mac's challenge (HMAC-SHA256) and the Keychain for the pairing link. `ITSAppUsesNonExemptEncryption` is `NO`.
+The app uses CryptoKit for the local pairing challenge and Keychain for the pairing link. Confirm the export compliance answers for the distribution build.
 
 ## 4. Screenshots
 
-iPad is the only device family. Required sizes: 13-inch (2064 x 2752) and 11-inch (1668 x 2420). Take them from the iOS Simulator (iPad Pro 13-inch (M5) and iPad Pro 11-inch (M5)) with `xcrun simctl io <device> screenshot`. Show: Board with a drawing, Mouse mode with a projected window and red marks, the page pile with Save all.
+Capture iPad screenshots in the sizes requested by the listing. Show a finished Board, a projected window with annotations, and Save all with kept pages.
 
 ## 5. App Review
 
-Apple's reviewers have no Mac running PencilPad and no Apple Pencil, so give them these notes.
-
-**Review notes** (paste into App Review Information):
+Use the following notes in App Review Information after publishing the companion Mac build. Confirm the download URL and release filename before submission.
 ```
 PencilPad is a client for a free companion Mac app (menu bar, macOS 15+) that turns the iPad and an Apple Pencil into a pen tablet for the Mac.
 
@@ -79,16 +76,11 @@ With a Mac: download PencilPad-mac.zip from https://github.com/DHRlabs/pencil-pa
 Local Network permission is used to find and talk to the user's own Mac. Nothing is sent to the internet.
 ```
 
-**Demo plan**: a recording of the iPad app connected to a Mac (Board, Annotate over a window, Save all) attached in App Review Information, in case the reviewer does not install the Mac app.
+## 6. Submission checklist
 
-**What Apple needs from the owner**: a notarized Mac app zip on a GitHub Release (below), the demo recording, and contact details for App Review.
-
-## 6. Release steps (all need the owner; nothing here has been done)
-
-1. Register the App ID `com.dhrlabs.pencilpad.ipad` (Certificates, Identifiers & Profiles), with no capabilities beyond the defaults.
-2. Create the app in App Store Connect (platform iOS, iPad only, the name above, bundle id above, SKU `pencilpad-ipad`). Price Free. Paste the metadata above. Set the privacy answers and the age rating.
-3. Build the Mac app for the review: `bash scripts/build-app.sh`, then notarize it with a Developer ID Application certificate (`xcrun notarytool submit` with the App Store Connect API key, then `xcrun stapler staple`), zip it as `PencilPad-mac.zip`, and publish it as a GitHub Release. The current build is signed with an Apple Development certificate, which Gatekeeper rejects on other Macs.
-4. Archive and upload the iPad build: `xcodebuild -project ios/PencilPad.xcodeproj -scheme PencilPad -destination 'generic/platform=iOS' -archivePath build/PencilPad.xcarchive archive`, export with an App Store export options plist, and upload with `xcrun altool --upload-app` using the API key (`dhrsecrets get apple/asc_api_key_id`, `apple/asc_api_issuer_id`).
-5. Take the screenshots, attach the build, add the review notes and the demo recording, and submit for review.
-6. The repository is GPL-3.0. App Store terms conflict with the GPL for code from other contributors, so the owner, as the only copyright holder, publishes the App Store build under his own terms. Confirm that no one else has contributed code before submitting.
-7. Test on a real iPad with a real Apple Pencil first (see the verification list in the pull request).
+- Verify pairing, shared Wi-Fi and the direct link, Pencil input, rotation, Show, Annotate, and Board exports on a real iPad with an Apple Pencil.
+- Confirm distribution rights for the complete build and assets under the intended App Store terms. The source repository is GPL-3.0.
+- Collect iPad screenshots, record a paired demo of Board, Annotate, and Save all, and prepare App Review contact details.
+- Owner authorization required. Register the App ID, create the iPad listing, and configure distribution signing, pricing, privacy, age rating, and export compliance.
+- Owner authorization required. Sign the companion Mac app for distribution, notarize it, and publish the companion download for review.
+- Owner authorization required. Archive the signed iPad build, upload it from Xcode Organizer, attach the review material, and submit.
