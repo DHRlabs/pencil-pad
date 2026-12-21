@@ -158,6 +158,14 @@ final class Targets {
     private let choices = LatestRequest()
     /// Numbers tap-driven raises for covered windows so a newer tap, target change, or cancel stops an older poll at once.
     private let downRaises = LatestRequest()
+    /// A covered pen-down is waiting for its raise. The frame the stroke will use is settled by that raise, so nothing else
+    /// changes or publishes the target's frame until the stroke is over (set and cleared by the socket server).
+    var downPending = false
+    /// A click adopted a new frame for the window (a raise or a refreshed read changed its size). The page hears it once the
+    /// stroke has ended, so the page's drawing area and zoom mapping stay one thing from the first point to the lift.
+    private var frameChangeUnpublished = false
+    /// A button is held, or a covered pen-down is waiting for its raise: the frame stays as the stroke started it.
+    private var strokeFrameLocked: Bool { pen.held != nil || downPending }
     /// A follow read is out on the Accessibility queue; no second one goes until it is back.
     private var followInFlight = false
     /// Told when a window target's resize, or its disappearance, changed what the page shows.
@@ -360,6 +368,7 @@ final class Targets {
         _ = downRaises.next()
         generation += 1
         resizedWhileHeld = nil
+        frameChangeUnpublished = false
         onChoice?()
     }
 
@@ -374,7 +383,7 @@ final class Targets {
     /// target: a window or app that no longer exists drops it to the main screen, the same fallback a vanished display
     /// takes. A busy app that does not answer keeps the last frame and is not asked again for a second.
     func followWindow(force: Bool = false) {
-        guard current.id == "window", let followed, pen.held == nil, !followInFlight else { return }
+        guard current.id == "window", let followed, !strokeFrameLocked, !followInFlight else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now >= retryAfter, force || now >= nextRead else { return }
         nextRead = now + 0.25
@@ -396,16 +405,22 @@ final class Targets {
               abs(rect.width - current.rect.width) >= 2 || abs(rect.height - current.rect.height) >= 2 else { return }
         // While a button is held the geometry the drag started in stays. The reader will not say it again, so only the fact is
         // kept: on release the size is read afresh (see `publishDeferredFrame`), never an intermediate one remembered here.
-        guard pen.held == nil else { resizedWhileHeld = window; return }
+        guard !strokeFrameLocked else { resizedWhileHeld = window; return }
         resizedWhileHeld = nil
         current = Target(id: current.id, name: current.name, rect: rect, app: current.app)
         onFollowChange?()
     }
 
-    /// A resize was seen while a button was held, and it is not held now: the window's size as it is now, read from the window
-    /// server, is applied (if it is back where it started, nothing is published).
+    /// The stroke is over (no button held, no covered pen-down waiting). A frame a click adopted is published now. A resize seen
+    /// while a button was held is applied as the window's size is now, read from the window server (if it is back where it
+    /// started, nothing is published).
     func publishDeferredFrame() {
-        guard pen.held == nil, let window = resizedWhileHeld else { return }
+        guard !strokeFrameLocked else { return }
+        if frameChangeUnpublished {
+            frameChangeUnpublished = false
+            onFollowChange?()
+        }
+        guard let window = resizedWhileHeld else { return }
         guard let now = Self.serverFrame(of: window) else { return }  // unread: keep the note, the next tick retries
         resizedWhileHeld = nil
         adoptFrame(now, of: window)
@@ -413,9 +428,6 @@ final class Targets {
 
     /// Normal window layer (excludes the menu bar, Dock, status items, floating panels, and desktop widgets).
     nonisolated private static let normalWindowLayer = Int(CGWindowLevelForKey(.normalWindow))
-    /// Maximum wait for a covered window to come forward before dropping the tap.
-    nonisolated private static let downRaiseTimeoutNs: UInt64 = 300_000_000
-
     /// The window server's frame for one window (no Accessibility call, so a hung app cannot stall it), or nil if it has none.
     private static func serverFrame(of window: CGWindowID, visibleOwner: pid_t? = nil) -> CGRect? {
         let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]] ?? []
@@ -489,7 +501,7 @@ final class Targets {
         let old = current.rect
         if rect != old {
             current = Target(id: current.id, name: current.name, rect: rect, app: current.app)
-            if abs(rect.width - old.width) >= 2 || abs(rect.height - old.height) >= 2 { onFollowChange?() }
+            if abs(rect.width - old.width) >= 2 || abs(rect.height - old.height) >= 2 { frameChangeUnpublished = true }
         }
     }
 
@@ -513,13 +525,16 @@ final class Targets {
         }
     }
 
-    /// Raises the target window and activates its app off the main thread, then polls briefly until it is uncovered
-    /// at normalized `(x, y)` on its fresh frame. Adopts the refreshed frame before reporting `.ready`.
+    /// Raises the target window and activates its app off the main thread, then polls until it is uncovered at normalized
+    /// `(x, y)` on its fresh frame. Adopts the refreshed frame before reporting `.ready`. `within` is what is left of the
+    /// tap's budget, counted from when the down arrived, so the polling stops with it; the caller's own timer drops the tap
+    /// even if this job is still waiting behind other Accessibility work.
     func bringForwardForDown(
         x: Double,
         y: Double,
         ignoring: Set<CGWindowID>,
         asker: ChoiceAsker,
+        within: TimeInterval,
         _ done: @escaping @MainActor (DownRaiseOutcome) -> Void
     ) {
         guard current.id == "window", let followed else {
@@ -530,17 +545,15 @@ final class Targets {
         let gen = generation, serial = windowSerial
         let box = AXBox(element: followed.element), pid = followed.pid, winID = followed.windowID
         let live: @Sendable () -> Bool = { raises.isCurrent(mine) && !asker.hasLeft }
-        let deadline = DispatchTime.now().uptimeNanoseconds + Self.downRaiseTimeoutNs
-        let activated: Bool
-        if let running = NSRunningApplication(processIdentifier: pid) {
-            if running.isHidden { running.unhide() }
-            activated = running.activate()
-        } else {
-            activated = false
-        }
+        let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(within, 0) * 1e9)
+        let activated = NSRunningApplication(processIdentifier: pid)?.activate() ?? false
         AXWindows.queue.async { [weak self] in
             guard live() else {
                 DispatchQueue.main.async { MainActor.assumeIsolated { done(.cancelled) } }
+                return
+            }
+            guard DispatchTime.now().uptimeNanoseconds < deadline else {  // the tap's time ran out while this waited its turn
+                DispatchQueue.main.async { MainActor.assumeIsolated { done(.failed) } }
                 return
             }
             let codes = AXWindows.raiseForDown(element: box.element, pid: pid, isCurrent: live)
@@ -593,7 +606,7 @@ final class Targets {
     private func applyFollow(_ rect: CGRect?, _ error: AXError, appRunning: Bool, serial: Int) {
         followInFlight = false
         // Another window by now, or a button is held: this answer is dropped and the next read will do.
-        guard serial == windowSerial, current.id == "window", pen.held == nil else { return }
+        guard serial == windowSerial, current.id == "window", !strokeFrameLocked else { return }
         if let rect, rect.width >= 1, rect.height >= 1 {
             guard rect != current.rect else { return }
             let resized = rect.size != current.rect.size
