@@ -87,6 +87,32 @@ enum WindowChoice {
     }
 }
 
+/// Result of checking the window server stack for a window target at a normalized click point.
+enum DownWindowState: Equatable, Sendable {
+    /// Target is on screen, owned by the expected app, has a valid frame, and is uncovered at the click point.
+    case ready(CGRect)
+    /// Target is on screen with a valid frame, but another normal-layer window covers the click point.
+    case covered(CGRect)
+    /// Target is not on screen, changed owner, or has no readable frame.
+    case unavailable
+}
+
+/// Immediate pre-click verdict on the main actor.
+enum DownPreparation: Equatable {
+    /// Ready to click now (screen target, or window target already uncovered at the click point).
+    case ready
+    /// Window target is on screen but covered at the click point and must be brought forward first.
+    case covered
+    /// Window target is not on screen or its frame cannot be read; drop the down.
+    case unavailable
+}
+
+/// Result of bringing a covered window target forward before posting a click.
+enum DownRaiseOutcome: Equatable, Sendable {
+    case ready(CGRect)
+    case failed, cancelled
+}
+
 @MainActor
 final class Targets {
     private let pen: Pen
@@ -102,6 +128,8 @@ final class Targets {
             if current.id != "window" { followed = nil }
         }
     }
+    /// The target geometry the iPad uses until it can refit between strokes.
+    private(set) var pageTarget: Target
     /// Told whenever the target changes: another target, or the same window moved or resized.
     var onChange: (@MainActor () -> Void)?
     /// The app that owns the window target.
@@ -131,8 +159,15 @@ final class Targets {
     /// Counts target choices (a screen, the front window, a window pick). A window choice takes a while when the app is slow
     /// to answer; it only takes effect if no newer choice arrived meanwhile.
     private let choices = LatestRequest()
+    /// Numbers tap-driven raises for covered windows so a newer tap, target change, or cancel stops an older poll at once.
+    private let downRaises = LatestRequest()
+    /// Input is waiting for a raise or being replayed by the socket server.
+    var inputQueued = false
+    private var strokeFrameLocked: Bool { pen.held != nil || inputQueued }
     /// A follow read is out on the Accessibility queue; no second one goes until it is back.
     private var followInFlight = false
+    /// A requested follow read still needs to run when the frame can change again.
+    private var followDeferred = false
     /// Told when a window target's resize, or its disappearance, changed what the page shows.
     var onFollowChange: (@MainActor () -> Void)?
     /// Told after every target choice (see `generation`), even one that picked what was already the target.
@@ -142,8 +177,10 @@ final class Targets {
         self.pen = pen
         let screens = Screen.all()
         self.screens = screens
-        current = Self.preferred(screens).map { Target(id: $0.id, name: $0.name, rect: $0.bounds) }
+        let target = Self.preferred(screens).map { Target(id: $0.id, name: $0.name, rect: $0.bounds) }
             ?? Target(id: "none", name: "No screen", rect: CGDisplayBounds(CGMainDisplayID()))
+        current = target
+        pageTarget = target
     }
 
     /// The saved screen when it is connected, else main for now. Never writes the saved choice:
@@ -162,6 +199,7 @@ final class Targets {
     @discardableResult
     func select(_ id: String) -> Bool {
         _ = choices.next()
+        _ = downRaises.next()
         guard let screen = screens.first(where: { $0.id == id }) else {
             log.error("target: unknown screen id \(id, privacy: .public); keeping \(self.current.name, privacy: .public)")
             return false
@@ -184,6 +222,7 @@ final class Targets {
         let old = current
         current = Target(id: want.id, name: want.name, rect: want.bounds)  // didSet releases a held button on change
         if current != old {
+            pageTarget = current
             log.notice("target: now \(self.current.name, privacy: .public) rect \(NSStringFromRect(self.current.rect), privacy: .public)")
         }
         return (screensChanged, current != old)
@@ -232,6 +271,7 @@ final class Targets {
     /// Accessibility step once that is known.
     func selectFrontWindow(asker: ChoiceAsker? = nil, _ done: @escaping @MainActor (WindowChoice) -> Void) {
         let mine = choices.next(), choices = choices
+        _ = downRaises.next()
         let live: @Sendable () -> Bool = { choices.isCurrent(mine) && asker?.hasLeft != true }
         guard let front = NSWorkspace.shared.frontmostApplication else {
             log.error("target window: no frontmost app; keeping previous target")
@@ -273,6 +313,7 @@ final class Targets {
     /// activate its app, raise it, make it the app's main window. A window without a server id cannot be targeted.
     func pick(window n: Int, asker: ChoiceAsker? = nil, _ done: @escaping @MainActor (WindowChoice) -> Void) {
         let mine = choices.next(), choices = choices
+        _ = downRaises.next()
         let live: @Sendable () -> Bool = { choices.isCurrent(mine) && asker?.hasLeft != true }
         guard let info = listed[n] else {
             log.error("target: unknown window id \(n); keeping \(self.current.name, privacy: .public)")
@@ -327,9 +368,17 @@ final class Targets {
 
     /// A target choice took effect: marks and pictures made for the one before are no longer this one's.
     private func choose() {
+        _ = downRaises.next()
         generation += 1
         resizedWhileHeld = nil
+        followDeferred = false
+        pageTarget = current
         onChoice?()
+    }
+
+    /// Stops any in-flight tap-driven raise from polling further or delivering its result.
+    func cancelPendingDownRaise() {
+        _ = downRaises.next()
     }
 
     /// A window target follows its window. Its frame is read on the Accessibility queue, at most every 250 ms (`force`
@@ -338,10 +387,13 @@ final class Targets {
     /// target: a window or app that no longer exists drops it to the main screen, the same fallback a vanished display
     /// takes. A busy app that does not answer keeps the last frame and is not asked again for a second.
     func followWindow(force: Bool = false) {
-        guard current.id == "window", let followed, pen.held == nil, !followInFlight else { return }
+        guard current.id == "window", let followed else { return }
+        if force { followDeferred = true }
+        guard !strokeFrameLocked, !followInFlight else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard now >= retryAfter, force || now >= nextRead else { return }
+        guard now >= retryAfter, followDeferred || now >= nextRead else { return }
         nextRead = now + 0.25
+        followDeferred = false
         followInFlight = true
         let serial = windowSerial, box = AXBox(element: followed.element), pid = followed.pid
         AXWindows.queue.async { [weak self] in
@@ -360,21 +412,32 @@ final class Targets {
               abs(rect.width - current.rect.width) >= 2 || abs(rect.height - current.rect.height) >= 2 else { return }
         // While a button is held the geometry the drag started in stays. The reader will not say it again, so only the fact is
         // kept: on release the size is read afresh (see `publishDeferredFrame`), never an intermediate one remembered here.
-        guard pen.held == nil else { resizedWhileHeld = window; return }
+        guard !strokeFrameLocked else { resizedWhileHeld = window; return }
         resizedWhileHeld = nil
         current = Target(id: current.id, name: current.name, rect: rect, app: current.app)
+        publishWindowSize()
+    }
+
+    /// Publish the final size once replay has drained and the pen is up.
+    func publishDeferredFrame() {
+        guard !strokeFrameLocked else { return }
+        if let window = resizedWhileHeld, let now = Self.serverFrame(of: window) {
+            resizedWhileHeld = nil
+            adoptFrame(now, of: window)
+        }
+        let old = pageTarget.rect, new = current.rect
+        if abs(new.width - old.width) >= 2 || abs(new.height - old.height) >= 2 { publishWindowSize() }
+        if followDeferred { followWindow() }
+    }
+
+    private func publishWindowSize() {
+        guard !strokeFrameLocked, current.rect.size != pageTarget.rect.size else { return }
+        pageTarget = current
         onFollowChange?()
     }
 
-    /// A resize was seen while a button was held, and it is not held now: the window's size as it is now, read from the window
-    /// server, is applied (if it is back where it started, nothing is published).
-    func publishDeferredFrame() {
-        guard pen.held == nil, let window = resizedWhileHeld else { return }
-        guard let now = Self.serverFrame(of: window) else { return }  // unread: keep the note, the next tick retries
-        resizedWhileHeld = nil
-        adoptFrame(now, of: window)
-    }
-
+    /// Normal window layer (excludes the menu bar, Dock, status items, floating panels, and desktop widgets).
+    nonisolated private static let normalWindowLayer = Int(CGWindowLevelForKey(.normalWindow))
     /// The window server's frame for one window (no Accessibility call, so a hung app cannot stall it), or nil if it has none.
     private static func serverFrame(of window: CGWindowID, visibleOwner: pid_t? = nil) -> CGRect? {
         let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]] ?? []
@@ -387,32 +450,168 @@ final class Targets {
         return CGRect(dictionaryRepresentation: bounds as CFDictionary)
     }
 
-    /// A new click needs the visible window's current frame, even if a hover just arrived.
-    func refreshFrameForDown() -> Bool {
-        guard current.id == "window" else { return true }
-        guard let followed, let rect = Self.serverFrame(of: followed.windowID, visibleOwner: followed.pid),
+    /// True if the window still exists in the window server under `ownerPID`.
+    nonisolated private static func windowExists(_ window: CGWindowID, ownerPID: pid_t) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]] ?? []
+        return list.contains {
+            ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == window
+                && ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == ownerPID
+        }
+    }
+
+    /// Reads the on-screen window stack front to back and checks whether `window` (owned by `ownerPID`) is visible
+    /// and uncovered at normalized `(x, y)`. Ignores non-normal layers and `ignoring` (PencilPad's own overlays).
+    nonisolated static func inspectWindow(
+        _ window: CGWindowID,
+        ownerPID: pid_t,
+        atX x: Double,
+        y: Double,
+        ignoring: Set<CGWindowID>
+    ) -> DownWindowState {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return inspectWindowStack(list, window: window, ownerPID: ownerPID, atX: x, y: y, ignoring: ignoring)
+    }
+
+    /// Pure evaluation of a front-to-back window server list against `window` and normalized `(x, y)`.
+    nonisolated static func inspectWindowStack(
+        _ list: [[String: Any]],
+        window: CGWindowID,
+        ownerPID: pid_t,
+        atX x: Double,
+        y: Double,
+        ignoring: Set<CGWindowID>
+    ) -> DownWindowState {
+        guard let targetIndex = list.firstIndex(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == window }) else {
+            return .unavailable
+        }
+        let targetEntry = list[targetIndex]
+        guard (targetEntry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == ownerPID,
+              (targetEntry[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true,
+              let targetBounds = targetEntry[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: targetBounds as CFDictionary),
               rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite,
               rect.width >= 1, rect.height >= 1 else {
-            followWindow(force: true)
-            return false
+            return .unavailable
         }
-        let old = current.rect
-        if rect != old {
+        let clickPoint = Target(id: "window", name: "", rect: rect).point(x: x, y: y)
+        for entry in list[..<targetIndex] {
+            if let num = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value, ignoring.contains(num) { continue }
+            guard (entry[kCGWindowLayer as String] as? NSNumber)?.intValue == normalWindowLayer else { continue }
+            if let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue, alpha <= 0 { continue }
+            guard let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let other = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  other.minX.isFinite, other.minY.isFinite, other.width.isFinite, other.height.isFinite,
+                  other.width >= 1, other.height >= 1 else { continue }
+            if other.contains(clickPoint) { return .covered(rect) }
+        }
+        return .ready(rect)
+    }
+
+    func adoptDownFrame(_ rect: CGRect) {
+        if rect != current.rect {
             current = Target(id: current.id, name: current.name, rect: rect, app: current.app)
-            if abs(rect.width - old.width) >= 2 || abs(rect.height - old.height) >= 2 { onFollowChange?() }
         }
-        return true
+    }
+
+    /// Checks whether a pen-down at normalized `(x, y)` can click now, needs the target window raised first, or must be dropped.
+    /// Makes no Accessibility calls when the target is a screen or already uncovered at the click point.
+    func prepareForDown(x: Double, y: Double, ignoring: Set<CGWindowID>) -> DownPreparation {
+        guard current.id == "window" else { return .ready }
+        guard let followed else {
+            followWindow(force: true)
+            return .unavailable
+        }
+        switch Self.inspectWindow(followed.windowID, ownerPID: followed.pid, atX: x, y: y, ignoring: ignoring) {
+        case .ready(let rect):
+            adoptDownFrame(rect)
+            return .ready
+        case .covered:
+            return .covered
+        case .unavailable:
+            followWindow(force: true)
+            return .unavailable
+        }
+    }
+
+    /// Raises the window off the main thread and checks its fresh frame at `(x, y)` before reporting readiness.
+    func bringForwardForDown(
+        x: Double,
+        y: Double,
+        ignoring: Set<CGWindowID>,
+        asker: ChoiceAsker,
+        deadline: DispatchTime,
+        _ done: @escaping @MainActor (DownRaiseOutcome) -> Void
+    ) {
+        guard current.id == "window", let followed else {
+            done(.failed)
+            return
+        }
+        let mine = downRaises.next(), raises = downRaises
+        let gen = generation, serial = windowSerial
+        let box = AXBox(element: followed.element), pid = followed.pid, winID = followed.windowID
+        let live: @Sendable () -> Bool = { raises.isCurrent(mine) && !asker.hasLeft }
+        let canRaise: @Sendable () -> Bool = { live() && DispatchTime.now() < deadline }
+        AXWindows.queue.async { [weak self] in
+            guard live() else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { done(.cancelled) } }
+                return
+            }
+            guard canRaise() else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { done(.failed) } }
+                return
+            }
+            let activated = NSRunningApplication(processIdentifier: pid)?.activate() ?? false
+            let codes = AXWindows.raiseForDown(element: box.element, pid: pid, isCurrent: canRaise)
+            guard live() else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { done(.cancelled) } }
+                return
+            }
+            var state = Self.inspectWindow(winID, ownerPID: pid, atX: x, y: y, ignoring: ignoring)
+            while live() {
+                if case .ready = state { break }
+                if case .unavailable = state, !Self.windowExists(winID, ownerPID: pid) { break }
+                if DispatchTime.now() >= deadline { break }
+                Thread.sleep(forTimeInterval: 0.015)
+                state = Self.inspectWindow(winID, ownerPID: pid, atX: x, y: y, ignoring: ignoring)
+            }
+            let finalState = state
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, live(), self.generation == gen, self.windowSerial == serial,
+                          self.current.id == "window", self.windowID == winID else {
+                        done(.cancelled)
+                        return
+                    }
+                    if case .ready = finalState {
+                        switch Self.inspectWindow(winID, ownerPID: pid, atX: x, y: y, ignoring: ignoring) {
+                        case .ready(let freshRect):
+                            done(.ready(freshRect))
+                            return
+                        case .unavailable:
+                            log.notice("down raise: target window \(self.current.name, privacy: .public) became unreadable right after raise")
+                            done(.failed)
+                            return
+                        case .covered:
+                            log.notice("down raise: target window \(self.current.name, privacy: .public) was covered again before click")
+                            done(.failed)
+                            return
+                        }
+                    }
+                    let ax = codes.map { "frontmost \($0.frontmost.rawValue) raise \($0.raised.rawValue) main \($0.main.rawValue)" } ?? "cancelled"
+                    log.notice("down raise failed for \(self.current.name, privacy: .public): \(ax, privacy: .public) activate \(activated)")
+                    done(.failed)
+                }
+            }
+        }
     }
 
     private func applyFollow(_ rect: CGRect?, _ error: AXError, appRunning: Bool, serial: Int) {
         followInFlight = false
-        // Another window by now, or a button is held: this answer is dropped and the next read will do.
-        guard serial == windowSerial, current.id == "window", pen.held == nil else { return }
+        guard serial == windowSerial, current.id == "window", !strokeFrameLocked else { return }
         if let rect, rect.width >= 1, rect.height >= 1 {
             guard rect != current.rect else { return }
-            let resized = rect.size != current.rect.size
             current = Target(id: current.id, name: current.name, rect: rect, app: current.app)
-            if resized { onFollowChange?() }
+            publishWindowSize()
             return
         }
         guard error == .invalidUIElement || !appRunning else {
@@ -544,6 +743,31 @@ private enum AXWindows {
         let raised = AXUIElementPerformAction(info.element, kAXRaiseAction as CFString)
         guard isCurrent() else { return (frontmost, raised, skipped) }
         let main = AXUIElementSetAttributeValue(info.element, kAXMainAttribute as CFString, kCFBooleanTrue)
+        return (frontmost, raised, main)
+    }
+
+    /// Raises an already on-screen window for a pen-down using short Accessibility timeouts so a slow app cannot stall input.
+    static func raiseForDown(
+        element: AXUIElement,
+        pid: pid_t,
+        isCurrent: () -> Bool
+    ) -> (frontmost: AXError, raised: AXError, main: AXError)? {
+        guard isCurrent() else { return nil }
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.15)
+        AXUIElementSetMessagingTimeout(element, 0.15)
+        defer { AXUIElementSetMessagingTimeout(element, 0.5) }
+        let frontmost = AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        if frontmost == .cannotComplete || frontmost == .invalidUIElement {
+            return (frontmost, .cannotComplete, .cannotComplete)
+        }
+        guard isCurrent() else { return nil }
+        let raised = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+        if raised == .cannotComplete || raised == .invalidUIElement {
+            return (frontmost, raised, .cannotComplete)
+        }
+        guard isCurrent() else { return nil }
+        let main = AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
         return (frontmost, raised, main)
     }
 

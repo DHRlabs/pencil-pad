@@ -49,6 +49,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 ## Mouse mode and Board mode
 
 - Mouse mode: the Pencil drives the Mac cursor on the screen or window you picked.
+- If another window covers your target window where you tap, PencilPad brings it forward and clicks at its updated frame. Input such as a second tap or Undo waits and runs in order after the click. If the window resized, the iPad refits once the waiting input has played back and the Pencil is up. Double-clicks use the original tap timing. If the tap takes more than half a second or the input queue overflows, PencilPad drops the tap and its waiting input and shows a message.
 - If macOS cannot identify a window you pick, the iPad shows a message, keeps the previous target, and leaves the Mac's windows in place.
 - Board mode: the Pencil draws into a Board window on the Mac, and no mouse or key events are sent.
 - Switch modes from the iPad page.
