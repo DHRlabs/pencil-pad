@@ -642,7 +642,7 @@ final class Annotation: NSObject {
                     overlay = image
                 }
                 guard let png = Self.composite(base.image, overlay) else { throw SaveError.encode }
-                return try SocketServer.saveToDesktop(png, kind: "Annotation")
+                return try SocketServer.saveToDesktop(kind: "Annotation", suffix: ".png") { try png.write(to: $0) }
             }.value
             log.notice("annotate saved \(name, privacy: .public) \(shot.width)x\(shot.height), \(count) strokes")
             return (name, nil)

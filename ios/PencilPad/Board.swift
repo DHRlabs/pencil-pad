@@ -33,7 +33,6 @@ final class BoardController {
         var pictures: Set<String> = []
         var giving = false
         var sent = false
-        var rid = 0
         var deadline: DispatchWorkItem?
         var openCheck: DispatchWorkItem?
     }
@@ -96,8 +95,6 @@ final class BoardController {
     @ObservationIgnored private var replaying = false
     @ObservationIgnored private var export: Export?
     @ObservationIgnored private var exportSeq = 0
-    @ObservationIgnored private var exportFailures = 0
-    @ObservationIgnored private var pagesRid = 0
     // Pictures: the bytes are kept on the iPad, only the ones on screen are decoded, and one loads at a time.
     @ObservationIgnored private var images: [String: UIImage] = [:]
     @ObservationIgnored private var failed: Set<String> = []
@@ -112,7 +109,7 @@ final class BoardController {
     // Giving the Mac the pictures it lacks, so any paired Mac can show and export every page.
     @ObservationIgnored private var connection = 0
     @ObservationIgnored private var onMac: Set<String> = []
-    @ObservationIgnored private var giving: Task<(ok: Bool, sent: Bool), Never>?
+    @ObservationIgnored private var giving: Task<Bool, Never>?
     @ObservationIgnored private var asking: (k: String, answer: CheckedContinuation<Bool?, Never>)?
     @ObservationIgnored private var askTimer: DispatchWorkItem?
 
@@ -247,18 +244,18 @@ final class BoardController {
         case "replay":
             replayAnswered = false
             replaying = true
-            let conn = connection, failures = exportFailures
+            // Pictures given on behalf of a waiting export stop when it ends; the replay itself still goes.
+            let conn = connection, owner = export?.id
+            let current: @MainActor () -> Bool = { [weak self] in self?.connection == conn && (owner == nil || self?.export?.id == owner) }
             Task {
-                let given = await giveMac { [model] in model.shownImageIds() }
+                let given = await giveMac(while: current) { [model] in model.shownImageIds() }
                 guard conn == connection, isReady() else { return }
                 replaying = false
                 sendReplay()
                 replayAnswered = true
-                if !given.ok {
+                if !given && current() {
                     if export?.sent == false { failExport("A picture could not be sent to the Mac. Nothing was saved or copied") }
-                    else if failures == exportFailures { toast("A picture could not be sent to the Mac", false) }
-                } else if given.sent && export == nil && failures == exportFailures {
-                    toast("Pictures sent to the Mac", false)
+                    else { toast("A picture could not be sent to the Mac", false) }
                 }
                 checkExport()
             }
@@ -272,7 +269,7 @@ final class BoardController {
         case "pasted":
             onPasted(m)
         case "done":   // only the answer to the request that is waiting counts; a late one is not news
-            guard let e = export, e.sent, e.what != "pages", m["what"] as? String == e.what else { return }
+            guard let e = export, e.sent, e.what != "pages", m["what"] as? String == e.what, jint(m["rid"]) == e.id else { return }
             let ok = m["ok"] as? Bool == true
             endExport()
             if e.what == "save" {
@@ -286,7 +283,7 @@ final class BoardController {
     }
 
     func onPages(_ m: [String: Any]) {
-        guard m["op"] as? String == "done", let e = export, e.sent, e.what == "pages", e.rid == jint(m["rid"]) else { return }
+        guard m["op"] as? String == "done", let e = export, e.sent, e.what == "pages", jint(m["rid"]) == e.id else { return }
         endExport()
         if m["ok"] as? Bool != true { onMac = [] }   // ask again next time which pictures the Mac has
         guard m["ok"] as? Bool == true else { toast((m["why"] as? String) ?? "Save failed", false); return }
@@ -359,7 +356,7 @@ final class BoardController {
             e.pictures = Set(e.pages.joined().compactMap { $0["op"] as? String == "image" ? $0["img"] as? String : nil })
         }
         export = e
-        armDeadline(Self.prepareLimit, "\(Self.exportNames[what] ?? what) took too long. Nothing was saved or copied")
+        armDeadline(e.id, Self.prepareLimit, "\(Self.exportNames[what] ?? what) took too long. Nothing was saved or copied")
         if exportReady { checkExport(); return }
         let id = e.id
         let item = DispatchWorkItem { [weak self] in
@@ -374,9 +371,9 @@ final class BoardController {
         requestOpen()
     }
 
-    private func armDeadline(_ seconds: Double, _ why: String) {
+    private func armDeadline(_ id: Int, _ seconds: Double, _ why: String) {
+        guard export?.id == id else { return }
         export?.deadline?.cancel()
-        guard let id = export?.id else { return }
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard self?.export?.id == id else { return }
@@ -395,7 +392,6 @@ final class BoardController {
 
     private func failExport(_ why: String) {
         endExport()
-        exportFailures += 1
         toast(why, false)
     }
 
@@ -404,44 +400,42 @@ final class BoardController {
         guard let e = export, !e.sent, !e.giving, exportReady else { return }
         export?.giving = true
         let conn = connection
+        let current: @MainActor () -> Bool = { [weak self] in self?.connection == conn && self?.export?.id == e.id }
         Task {
-            let given = await giveMac { [weak self] in
+            let given = await giveMac(while: current) { [weak self] in
                 guard let self else { return [] }
                 return e.what == "pages" ? e.pictures : model.shownImageIds()
             }
-            guard conn == connection, export?.id == e.id else { return }
+            guard current() else { return }
             export?.giving = false
-            guard given.ok, isReady() else { failExport("A picture could not be sent to the Mac. Nothing was saved or copied"); return }
+            guard given, isReady() else { failExport("A picture could not be sent to the Mac. Nothing was saved or copied"); return }
             if exportReady { sendRequest() }   // else a replay is under way, and it comes back here
         }
     }
 
+    /// The reply's time starts once the request has left, so a slow send does not eat into it.
     private func sendRequest() {
         guard var e = export else { return }
         e.sent = true
+        export = e
         // Longer than the Mac's own limit, so its answer comes first.
         let macLimit = e.what == "pages" ? min(100, 30 + 2 * Double(e.pages.count)) : 30
-        if e.what == "pages" {
-            pagesRid = pagesRid == Int(Int32.max) ? 1 : pagesRid + 1
-            e.rid = pagesRid
-        }
-        export = e
-        armDeadline(macLimit + 10, e.what == "copy" ? "The Mac did not confirm the copy" : "The Mac did not confirm the save")
+        let id = e.id, why = e.what == "copy" ? "The Mac did not confirm the copy" : "The Mac did not confirm the save"
+        let left: @MainActor @Sendable () -> Void = { [weak self] in self?.armDeadline(id, macLimit + 10, why) }
         if e.what == "pages" {
             toast("Saving pages…", true)
-            sendPages(e.pages, rid: e.rid)
+            sendPages(e.pages, rid: id, then: left)
         } else {
             toast(e.what == "copy" ? "Copying…" : "Saving…", true)
-            send(#"{"t":"board","op":"\#(e.what)"}"#)
+            sendThen(#"{"t":"board","op":"\#(e.what)","rid":\#(id)}"#, left)
         }
     }
 
     func saveAll() { exportBoard("pages") }
 
-    private func sendPages(_ list: [[[String: Any]]], rid: Int) {
-        func frame(_ o: [String: Any]) {
-            if let data = try? JSONSerialization.data(withJSONObject: o), let text = String(data: data, encoding: .utf8) { send(text) }
-        }
+    private func sendPages(_ list: [[[String: Any]]], rid: Int, then: @escaping @MainActor @Sendable () -> Void) {
+        func text(_ o: [String: Any]) -> String? { (try? JSONSerialization.data(withJSONObject: o)).flatMap { String(data: $0, encoding: .utf8) } }
+        func frame(_ o: [String: Any]) { if let t = text(o) { send(t) } }
         frame(["t": "pages", "op": "begin", "rid": rid])
         for (i, ops) in list.enumerated() {
             var part: [[String: Any]] = [], bytes = 0
@@ -458,7 +452,7 @@ final class BoardController {
             }
             flush()
         }
-        frame(["t": "pages", "op": "save", "rid": rid, "n": list.count])
+        if let last = text(["t": "pages", "op": "save", "rid": rid, "n": list.count]) { sendThen(last, then) }
     }
 
     // MARK: Next page
@@ -671,30 +665,31 @@ final class BoardController {
 
     // MARK: Pictures the Mac lacks
 
-    /// Gives the Mac each of `ids` it does not have, one at a time. `ids` is read again until nothing new is in it. `ok` false:
-    /// the connection or the Mac failed; `sent`: at least one picture went. A picture the iPad has no copy of is left for the
-    /// Mac's export to report.
-    private func giveMac(_ ids: @escaping () -> Set<String>) async -> (ok: Bool, sent: Bool) {
-        let before = giving, conn = connection
-        let task = Task { () -> (ok: Bool, sent: Bool) in
+    /// Gives the Mac each of `ids` it does not have, one at a time; `ids` is read again until nothing new is in it. `current`
+    /// (the same connection, and the export it is for) is checked after every wait, and the transfer stops at the first no.
+    /// False: it stopped, or the Mac failed. A picture the iPad has no copy of is left for the Mac's export to report.
+    private func giveMac(while current: @escaping @MainActor () -> Bool, _ ids: @escaping () -> Set<String>) async -> Bool {
+        let before = giving
+        let task = Task { () -> Bool in
             _ = await before?.value
             var tried = Set<String>()
-            var sent = false
-            while conn == connection {
-                guard let k = ids().subtracting(onMac).subtracting(tried).first else { return (true, sent) }
+            while current() {
+                guard let k = ids().subtracting(onMac).subtracting(tried).first else { return true }
                 tried.insert(k)
-                guard await BoardStore.offMain({ BoardStore.hasPicture(k) }) else { continue }
+                let kept = await BoardStore.offMain { BoardStore.hasPicture(k) }
+                guard current() else { break }
+                guard kept else { continue }
                 var has = await ask(k) { self.send(#"{"t":"img","op":"check","k":"\#(k)"}"#) }
-                if has == false && conn == connection {
-                    guard let data = await BoardStore.offMain({ BoardStore.loadPicture(k) }) else { return (false, sent) }
-                    toast("Sending pictures…", true)
-                    sent = true
-                    has = await ask(k) { Task { await self.put(k, data) } }
+                if has == false && current() {
+                    let data = await BoardStore.offMain { BoardStore.loadPicture(k) }
+                    guard current(), let data else { break }
+                    if export != nil { toast("Sending pictures…", true) }   // whatever ends the export replaces this
+                    has = await ask(k) { Task { await self.put(k, data, while: current) } }
                 }
-                guard has == true, conn == connection else { return (false, sent) }
+                guard has == true, current() else { break }
                 onMac.insert(k)
             }
-            return (false, sent)
+            return false
         }
         giving = task
         return await task.value
@@ -723,10 +718,11 @@ final class BoardController {
         waiting?.answer.resume(returning: has)
     }
 
-    private func put(_ k: String, _ data: Data) async {
-        let n = (data.count + Self.putPart - 1) / Self.putPart, conn = connection
+    private func put(_ k: String, _ data: Data, while current: @MainActor () -> Bool) async {
+        let n = (data.count + Self.putPart - 1) / Self.putPart
         for i in 0..<n {
-            guard conn == connection, asking?.k == k else { return }
+            guard asking?.k == k else { return }
+            guard current() else { answer(nil); return }   // the Mac will not answer half a picture
             armAsk()
             let part = data.subdata(in: i * Self.putPart..<min((i + 1) * Self.putPart, data.count)).base64EncodedString()
             await withCheckedContinuation { c in

@@ -1169,15 +1169,17 @@ function requestOpen() {
   send('{"t":"board","op":"open"}');
 }
 
-// Copy and Save only go out once the window is open (the Mac reported open on this connection) and
-// this page has answered a replay request on this connection; otherwise the Mac would export an
-// empty board. If that is not true yet, open it and send the export as soon as it is, or give up
-// after 8 s. The Mac gives up on a copy or save after 30 s and says so; the page waits longer (45 s
-// for a copy, 60 s for a save) in case even that answer never comes.
-let pendingExport = null, pendingSave = 0, pendingCopy = 0;
+// Copy, Save and Save all only go out once the window is open (the Mac reported open on this connection) and
+// this page has answered a replay request on this connection; otherwise the Mac would export an empty board. If
+// that is not true yet, open it and send the request as soon as it is, or give up after 8 s. There is one of each
+// kind at a time, each with its own request id, and only the answer naming that id counts. The Mac gives up after
+// 30 s (Save all: up to 100 s) and says so; the page waits longer in case even that answer never comes.
+const jobs = {};   // what -> { rid, sent, timer, pages (Save all: the pile and the board as they were at the tap) }
+let lastRid = 0;
 const exportReady = () => ready && stateOnConn && boardOpen === true && replayAnswered;
 
 const EXPORT_NAMES = { copy: 'Copy', save: 'Save', pages: 'Save all' };
+const CONFIRM = { copy: ['copy', 45000], save: ['save', 60000], pages: ['save', 120000] };
 
 // Why a button that needs the Mac cannot go yet, in words that are true of the socket right now.
 function notConnected() {
@@ -1188,35 +1190,43 @@ function notConnected() {
 
 function exportBoard(what) {
   if (!ready) { notConnected(); return; }
-  if (what === 'save' && pendingSave) return;   // one save at a time
+  if (jobs[what]) { toast(`${EXPORT_NAMES[what]} is still in progress. Try again in a moment`); return; }
+  if (what === 'pages' && pileBusy) { toast('The page is still being kept. Try again in a moment'); return; }
+  const job = jobs[what] = { rid: ++lastRid, sent: false, timer: 0, pages: what === 'pages' ? freezePages() : null };
   if (exportReady()) { sendExport(what); return; }
-  if (pendingExport) {   // the board is still opening for an earlier tap: that one stays
-    if (pendingExport.what !== what) toast(`Still opening the board for ${EXPORT_NAMES[pendingExport.what]}. Tap ${EXPORT_NAMES[what]} again in a moment`);
-    return;
-  }
-  pendingExport = { what, timer: setTimeout(() => { pendingExport = null; toast('The Board window did not open on the Mac'); }, 8000) };
+  job.timer = setTimeout(() => endExport(what, 'The Board window did not open on the Mac'), 8000);
   toast('Opening board…');
   requestOpen();
 }
 
-function checkExport() {
-  if (!pendingExport || !exportReady()) return;
-  clearTimeout(pendingExport.timer);
-  const what = pendingExport.what;
-  pendingExport = null;
-  sendExport(what);
+function endExport(what, why) {
+  clearTimeout(jobs[what].timer);
+  delete jobs[what];
+  if (why) toast(why);
 }
 
-function sendExport(what) {
-  if (what === 'pages') { sendPages(); return; }
-  send(`{"t":"board","op":"${what}"}`);
-  if (what === 'copy') {
-    clearTimeout(pendingCopy);
-    pendingCopy = setTimeout(() => { pendingCopy = 0; toast('The Mac did not confirm the copy'); }, 45000);
-    return;
+function checkExport() {
+  if (!exportReady()) return;
+  for (const what in jobs) if (!jobs[what].sent) sendExport(what);
+}
+
+async function sendExport(what) {
+  const job = jobs[what];
+  job.sent = true;
+  clearTimeout(job.timer);
+  if (what === 'pages') {
+    const { list, failed } = await job.pages;
+    if (jobs.pages !== job) return;   // the connection changed while the pile was being read
+    if (failed) { endExport(what, 'Your kept pages could not be read. Nothing was saved'); return; }
+    if (!list.length) { endExport(what, 'No pages to save'); return; }
+    sendPages(job.rid, list);
+    toast('Saving pages…', true);   // the done message replaces this
+  } else {
+    send(JSON.stringify({ t: 'board', op: what, rid: job.rid }));
+    if (what === 'save') toast('Saving…', true);
   }
-  toast('Saving…', true);   // the done message replaces this
-  pendingSave = setTimeout(() => { pendingSave = 0; toast('The Mac did not confirm the save'); }, 60000);
+  const [word, wait] = CONFIRM[what];
+  job.timer = setTimeout(() => endExport(what, `The Mac did not confirm the ${word}`), wait);
 }
 
 // The socket is gone: what the Mac window is doing now is unknown until the next hello brings a state.
@@ -1227,10 +1237,7 @@ function macLost() {
   clearProj();
   stateOnConn = false; replayAnswered = false; boardOpen = null;
   syncClosed();
-  if (pendingExport) { clearTimeout(pendingExport.timer); toast(`Connection lost before ${EXPORT_NAMES[pendingExport.what]} could start`); pendingExport = null; }
-  if (pendingCopy) { clearTimeout(pendingCopy); pendingCopy = 0; toast('Connection lost during the copy'); }
-  if (pendingSave) { clearTimeout(pendingSave); pendingSave = 0; toast('Connection lost during the save'); }
-  if (pagesSaving) { clearTimeout(pagesSaving.timer); pagesSaving = null; toast('Connection lost during the save'); }
+  for (const what in jobs) endExport(what, jobs[what].sent ? `Connection lost during ${EXPORT_NAMES[what]}` : `Connection lost before ${EXPORT_NAMES[what]} could start`);
   annotReady = false;   // nothing is drawn, cleared or saved until the next hello has matched the marks up
   if (annotSaving) { clearTimeout(annotSaving.timer); annotSaving = null; toast('Connection lost during the save'); }
   if (annotClearing) finishAnnotClear(false);
@@ -1262,7 +1269,7 @@ function placeImage(m) {
 
 const SPLIT = 40000;         // most bytes of ops in one `pages` frame (the limit is 60 KB)
 let keptCount = 0, pileBusy = false;
-let pagesSaving = null, pagesRid = 0, pagesDb = null;
+let pagesDb = null;
 const pagenoEl = $('pageno'), saveAllBtn = bar.querySelector('[data-b="saveall"]');
 
 // The open database. A failed open is forgotten, so the next call tries again.
@@ -1372,26 +1379,17 @@ function pagesUI() {
   saveAllBtn.querySelector('span').textContent = `Save all (${keptCount + (board.items.length ? 1 : 0)})`;
 }
 
-function saveAll() {
-  if (pagesSaving) return;
-  exportBoard('pages');
+// Save all's page list, fixed at the tap: the read is queued now, ahead of any later keep, and the board is copied now.
+function freezePages() {
+  const current = board.items.length ? [board.toOps()] : [];
+  return pagesTx((st) => st.getAll()).then((all) => {
+    const rows = all.filter((row) => Array.isArray(row.ops));
+    keptCount = rows.length; bUI();
+    return { keys: rows.map((row) => row.n), list: [...rows.map((row) => row.ops), ...current] };
+  }, () => ({ failed: true }));
 }
 
-async function sendPages() {
-  const rid = ++pagesRid, saving = { rid, keys: [], timer: 0 };
-  pagesSaving = saving;
-  let rows;
-  try { rows = (await pagesTx((st) => st.getAll())).filter((row) => Array.isArray(row.ops)); }
-  catch (_) {
-    if (pagesSaving === saving) { pagesSaving = null; toast('Your kept pages could not be read. Nothing was saved'); }
-    return;
-  }
-  if (pagesSaving !== saving) return;   // the connection changed while the pile was being read
-  keptCount = rows.length; bUI();
-  const list = rows.map((row) => row.ops);
-  if (board.items.length) list.push(board.toOps());
-  if (!list.length) { pagesSaving = null; toast('No pages to save'); return; }
-  saving.keys = rows.map((row) => row.n);
+function sendPages(rid, list) {
   const enc = new TextEncoder();
   send(JSON.stringify({ t: 'pages', op: 'begin', rid }));
   list.forEach((ops, i) => {
@@ -1405,16 +1403,14 @@ async function sendPages() {
     flush();
   });
   send(JSON.stringify({ t: 'pages', op: 'save', rid, n: list.length }));
-  toast('Saving pages…', true);   // the done message replaces this
-  saving.timer = setTimeout(() => { pagesSaving = null; toast('The Mac did not confirm the save'); }, 120000);
 }
 
 async function onPages(m) {
-  if (m.op !== 'done' || !pagesSaving || pagesSaving.rid !== m.rid) return;   // an answer belongs to the save it names
-  clearTimeout(pagesSaving.timer);
-  const keys = pagesSaving.keys;
-  pagesSaving = null;
+  const job = jobs.pages;
+  if (m.op !== 'done' || !job || job.rid !== m.rid) return;   // an answer belongs to the save it names
+  endExport('pages');
   if (!m.ok) { toast(m.why || 'Save failed'); return; }
+  const { keys } = await job.pages;
   const saved = `Saved ${m.n} page${m.n === 1 ? '' : 's'} to Desktop: ${m.name}`;
   if (keys.length) {
     try {
@@ -1632,8 +1628,8 @@ function onBoard(m) {
   } else if (m.op === 'pasted') {
     if (m.ok) placeImage(m); else toast(m.why || 'Nothing to paste');
   } else if (m.op === 'done') {
-    if (m.what === 'copy') { clearTimeout(pendingCopy); pendingCopy = 0; }
-    if (m.what === 'save' && pendingSave) { clearTimeout(pendingSave); pendingSave = 0; }
+    if (jobs[m.what]?.rid !== m.rid) return;
+    endExport(m.what);
     if (m.what === 'copy') toast(m.ok ? 'Copied to Mac clipboard' : m.why || 'Copy failed');
     else toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Board.png'}` : m.why || 'Save failed');
   }
@@ -1731,7 +1727,7 @@ function onToolbarClick(e) {   // the palm rule above already swallowed any pres
     case 'copy': case 'save': exportBoard(b.dataset.b); break;
     case 'paste': pasteImage(); break;
     case 'next': nextPage(); break;
-    case 'saveall': saveAll(); break;
+    case 'saveall': exportBoard('pages'); break;
   }
 }
 for (const el of [bar, ...Object.values(pops)]) el.addEventListener('click', onToolbarClick);

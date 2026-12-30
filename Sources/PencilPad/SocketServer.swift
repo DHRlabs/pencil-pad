@@ -4,21 +4,32 @@ import Foundation
 import ImageIO
 import Network
 
-/// One export's deadline. Exactly one of the two wins: the finished work claims it, or the deadline expires it. A claim can come
-/// from the thread that wrote the file, so a write that finishes late is undone there and never reported.
-final class ExportTicket: @unchecked Sendable {
-    private enum State { case open, claimed, expired }
+/// One export for one client. Its deadline passing and its client going both stop it before it reaches the Desktop or the clipboard.
+final class ExportJob: @unchecked Sendable {
     private let lock = NSLock()
-    private var state = State.open
+    private let deadline: DispatchTime
+    private var ended = false
+    private var committed = false
+    @MainActor var task: Task<Void, Never>?
 
-    var isOpen: Bool { lock.withLock { state == .open } }
-    func claim() -> Bool { move(to: .claimed) }
-    func expire() -> Bool { move(to: .expired) }
+    init(seconds: Int) { deadline = .now() + .seconds(seconds) }
 
-    private func move(to next: State) -> Bool {
+    /// Still wanted and on time. Asked before each step of the work.
+    var inTime: Bool { lock.withLock { !ended && (committed || DispatchTime.now() < deadline) } }
+
+    /// Asked right before the one step that puts a file on the Desktop. After a yes, the answer is the work's.
+    func commit() -> Bool {
         lock.withLock {
-            guard state == .open else { return false }
-            state = next
+            committed = !ended && DispatchTime.now() < deadline
+            return committed
+        }
+    }
+
+    /// The deadline, or the client going. False once delivery has begun.
+    func end() -> Bool {
+        lock.withLock {
+            guard !ended, !committed else { return false }
+            ended = true
             return true
         }
     }
@@ -44,6 +55,8 @@ final class Client {
     var sendingPictures = false
     /// The picture this connection is giving the Mac, part by part.
     var upload: (k: String, n: Int, next: Int, data: Data)?
+    /// Exports asked for and not yet answered.
+    var jobs: [ExportJob] = []
     /// Version of the page's wire protocol, from its hello: 2 tags what it asks to see (`rev`) and expects tagged frames; a page whose
     /// hello has no `v` (main's) gets main's frames and has its `rev` ignored.
     var version = 1
@@ -362,10 +375,8 @@ final class SocketServer {
             send(c, ["t": "board", "op": "state", "open": false])
         case "bg":
             board.apply(msg)
-        case "copy":
-            exportBoard(c, what: "copy")
-        case "save":
-            exportBoard(c, what: "save")
+        case "copy", "save":
+            exportBoard(c, what: msg["op"] as? String ?? "", rid: msg["rid"] ?? NSNull())
         case "paste":
             pasteImage(c)
         default:
@@ -461,83 +472,73 @@ final class SocketServer {
         board.apply(msg)
     }
 
-    /// Renders the board and copies it or saves it, then reports done to the iPad. A window page that is
+    /// Renders the board and copies it or saves it, then reports done with the request's `rid`. A window page that is
     /// not up, or has not had its reset since it loaded, fails at once; the iPad page opens the window and
     /// answers the replay before exporting.
-    private func exportBoard(_ c: Client, what: String) {
+    private func exportBoard(_ c: Client, what: String, rid: Any) {
+        let reply: [String: Any] = ["t": "board", "op": "done", "what": what, "rid": rid, "ok": false, "name": ""]
         guard board.loaded, board.ready else {
             let why = board.loaded ? "the window page has not had its reset yet" : "the window page is not loaded"
             log.notice("board \(what, privacy: .public): failed, \(why, privacy: .public)")
-            send(c, ["t": "board", "op": "done", "what": what, "ok": false, "name": ""])
+            send(c, reply)
             return
         }
-        let ticket = ExportTicket()
-        var rendering = true
-        let task = Task {
-            var claimed = false
-            var ok = false
-            var name = ""
-            var bytes = 0
-            var why: String?
+        let tooLong = what == "copy" ? "The Mac took too long. The copy did not finish" : "The Mac took too long. Nothing was saved"
+        start(c, reply, seconds: Self.exportLimit, tooLong: tooLong) { [board] job in
             do {
                 let data = try await board.png()
-                rendering = false
-                bytes = data.count
                 if what == "save" {
-                    // The first write to the Desktop can sit behind a permission prompt.
-                    name = try await Task.detached {
-                        guard ticket.isOpen else { throw CancellationError() }
-                        let name = try Self.saveToDesktop(data)
-                        guard ticket.claim() else {  // the iPad has already heard that it failed
-                            Self.removeFromDesktop(name)
-                            throw CancellationError()
-                        }
-                        return name
+                    let name = try await Task.detached {
+                        try Self.saveToDesktop(kind: "Board", suffix: ".png", job: job) { try data.write(to: $0) }
                     }.value
-                    ok = true
-                } else {
-                    guard ticket.claim() else { return }
-                    claimed = true
-                    NSPasteboard.general.clearContents()
-                    ok = NSPasteboard.general.setData(data, forType: .png)
+                    log.notice("board save: \(name, privacy: .public), \(data.count) bytes")
+                    return ["ok": true, "name": name]
                 }
+                // Off the main thread: a clipboard that does not answer must not hold up input or the deadline.
+                let ok = await Task.detached {
+                    guard job.inTime else { return false }
+                    NSPasteboard.general.clearContents()
+                    guard job.inTime else { return false }
+                    return NSPasteboard.general.setData(data, forType: .png)
+                }.value
+                log.notice("board copy: \(ok ? "ok" : "failed", privacy: .public), \(data.count) bytes")
+                return ["ok": ok]
             } catch BoardWindow.RenderError.missingPicture {
-                why = "A pasted picture could not be read"
+                return ["why": "A pasted picture could not be read"]
             } catch {
                 log.error("board \(what, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                return [:]
             }
-            if !ok, !claimed, !ticket.claim() { return }  // the deadline has already answered
-            log.notice("board \(what, privacy: .public): \(ok ? "ok" : "failed", privacy: .public), \(bytes) bytes")
-            var reply: [String: Any] = ["t": "board", "op": "done", "what": what, "ok": ok, "name": name]
-            reply["why"] = why
-            send(c, reply)
-        }
-        deadline(Self.exportLimit, ticket, task) { [weak self] in
-            guard let self else { return }
-            if rendering { board.reload() }
-            let why = what == "copy" ? "The Mac took too long. Nothing was copied" : "The Mac took too long. Nothing was saved"
-            log.notice("board \(what, privacy: .public): failed, deadline")
-            send(c, ["t": "board", "op": "done", "what": what, "ok": false, "name": "", "why": why])
         }
     }
 
     /// The most the Mac spends on a Copy or Save.
-    private static let exportLimit: TimeInterval = 30
+    private static let exportLimit = 30
 
-    /// After `seconds`, an export that has not finished is cancelled and `failed` answers for it.
-    private func deadline(_ seconds: TimeInterval, _ ticket: ExportTicket, _ task: Task<Void, Never>, failed: @escaping @MainActor () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+    /// Runs one export and answers it once: with what `work` returns, or with `tooLong` when its time is up. Running out of
+    /// time does nothing else. A client that goes takes its exports with it.
+    private func start(_ c: Client, _ reply: [String: Any], seconds: Int, tooLong: String,
+                       work: @escaping @MainActor (ExportJob) async -> [String: Any]) {
+        let job = ExportJob(seconds: seconds)
+        c.jobs.append(job)
+        @MainActor func answer(_ result: [String: Any]) {
+            guard let i = c.jobs.firstIndex(where: { $0 === job }) else { return }
+            c.jobs.remove(at: i)
+            send(c, reply.merging(result) { $1 })
+        }
+        let late: [String: Any] = ["ok": false, "why": tooLong]
+        job.task = Task {
+            let result = await work(job)
+            answer(job.inTime ? result : late)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds)) {
             MainActor.assumeIsolated {
-                guard ticket.expire() else { return }
-                task.cancel()
-                failed()
+                guard job.end() else { return }
+                job.task?.cancel()
+                log.notice("export: failed, deadline")
+                answer(late)
             }
         }
-    }
-
-    nonisolated static func removeFromDesktop(_ name: String) {
-        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
-        try? FileManager.default.removeItem(at: desktop.appendingPathComponent(name))
     }
 
     /// "PencilPad <kind> <yyyy-MM-dd at HH.mm.ss>" in local time: what Desktop saves are named, before any extension.
@@ -548,17 +549,25 @@ final class SocketServer {
         return "PencilPad \(kind) \(clock.string(from: Date()))"
     }
 
-    /// Writes the PNG to the Desktop as "PencilPad <kind> <yyyy-MM-dd at HH.mm.ss>.png" in local time and
-    /// returns the file name. A name that is taken (two saves in one second) gets " 2", " 3" before the
-    /// extension; the write itself refuses to overwrite, so concurrent saves cannot collide.
-    nonisolated static func saveToDesktop(_ data: Data, kind: String = "Board") throws -> String {
+    /// `build` makes a file or folder in a private temporary folder, which is then moved to the Desktop in one step, as
+    /// "PencilPad <kind> <time><suffix>"; a taken name gets " 2", " 3". Returns that name. Nothing on the Desktop is ever
+    /// deleted or overwritten, and a `job` out of time moves nothing.
+    nonisolated static func saveToDesktop(kind: String, suffix: String, job: ExportJob? = nil, build: (URL) throws -> Void) throws -> String {
+        let files = FileManager.default
+        let desktop = files.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+        let staging = files.temporaryDirectory.appendingPathComponent("PencilPad-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: staging) }
+        let item = staging.appendingPathComponent("item")
+        try build(item)
+        _ = try? files.contentsOfDirectory(atPath: desktop.path)  // a macOS permission prompt is answered here, before the time check
+        guard job?.commit() ?? true else { throw CancellationError() }
         let stem = desktopStem(kind)
-        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
         var n = 1
         while true {
-            let name = n == 1 ? "\(stem).png" : "\(stem) \(n).png"
+            let name = (n == 1 ? stem : "\(stem) \(n)") + suffix
             do {
-                try data.write(to: desktop.appendingPathComponent(name), options: .withoutOverwriting)
+                try files.moveItem(at: item, to: desktop.appendingPathComponent(name))
                 return name
             } catch let error as CocoaError where error.code == .fileWriteFileExists {
                 n += 1
@@ -588,89 +597,47 @@ final class SocketServer {
                 done(["ok": false, "why": "The pages did not all reach the Mac; nothing was saved"])
                 return
             }
-            // The save was heard whole (every page, the count, this request). It only writes if this connection is still the one
-            // that asked when the pages are drawn: a dropped or replaced iPad never gets a folder it did not hear about.
-            let asker = c.id
-            func stillAsked() -> Bool { !c.ended && active?.id == asker }
-            let ticket = ExportTicket()
-            var rendering = true
-            func fail(_ why: String) { if ticket.claim() { done(["ok": false, "why": why]) } }
-            let task = Task {
-                guard board.loaded else {
-                    fail("The Board window is not ready; nothing was saved")
-                    return
-                }
+            // The save was heard whole (every page, the count, this request).
+            let reply: [String: Any] = ["t": "pages", "op": "done", "rid": rid, "ok": false]
+            start(c, reply, seconds: min(100, Self.exportLimit + 2 * n), tooLong: "The Mac took too long. Nothing was saved") { [board] job in
+                guard board.loaded else { return ["why": "The Board window is not ready; nothing was saved"] }
                 var pngs: [Data] = []
                 for i in 0..<n {
+                    guard job.inTime else { return [:] }
                     do {
                         pngs.append(try await board.png(of: saving.pages[i] ?? []))
                     } catch BoardWindow.RenderError.missingPicture {
-                        fail("A pasted picture on page \(i + 1) could not be read; nothing was saved")
-                        return
+                        return ["why": "A pasted picture on page \(i + 1) could not be read; nothing was saved"]
                     } catch {
-                        fail("Page \(i + 1) could not be drawn; nothing was saved")
-                        return
-                    }
-                    guard ticket.isOpen else { return }
-                    guard stillAsked() else {
-                        log.notice("pages save: client \(asker) is gone; nothing written")
-                        return
+                        return ["why": "Page \(i + 1) could not be drawn; nothing was saved"]
                     }
                 }
-                rendering = false
                 do {
-                    let name = try await Task.detached { try Self.savePagesToDesktop(pngs, ticket: ticket) }.value
+                    let drawn = pngs
+                    let name = try await Task.detached {
+                        try Self.saveToDesktop(kind: "Pages", suffix: "", job: job) { try Self.writePages(drawn, to: $0) }
+                    }.value
                     log.notice("pages save: \(n) pages to \(name, privacy: .public)")
-                    done(["ok": true, "name": name, "n": n])
+                    return ["ok": true, "name": name, "n": n]
                 } catch {
                     log.error("pages save failed: \(error.localizedDescription, privacy: .public)")
-                    fail("Could not write to the Desktop (\(error.localizedDescription)); nothing was saved")
+                    return ["why": "Could not write to the Desktop (\(error.localizedDescription)); nothing was saved"]
                 }
-            }
-            deadline(min(100, Self.exportLimit + 2 * Double(n)), ticket, task) { [weak self] in
-                if rendering { self?.board.reload() }
-                log.notice("pages save: failed, deadline")
-                done(["ok": false, "why": "The Mac took too long. Nothing was saved"])
             }
         default:
             log.debug("client \(c.id): unknown pages op \(msg["op"] as? String ?? "", privacy: .public)")
         }
     }
 
-    /// Writes `Page 01.png`, `Page 02.png`, ... and `Pages.pdf` (one page each, in order) into a new Desktop folder named
-    /// "PencilPad Pages <yyyy-MM-dd at HH.mm.ss>" and returns its name. A failed write, or one that outlives the deadline, removes
-    /// the folder.
-    nonisolated static func savePagesToDesktop(_ pngs: [Data], ticket: ExportTicket) throws -> String {
-        let stem = desktopStem("Pages")
-        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
-        var n = 1
-        var name = stem
-        var folder = desktop.appendingPathComponent(name, isDirectory: true)
-        guard ticket.isOpen else { throw CancellationError() }
-        while true {
-            do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-                break
-            } catch let error as CocoaError where error.code == .fileWriteFileExists {
-                n += 1
-                name = "\(stem) \(n)"
-                folder = desktop.appendingPathComponent(name, isDirectory: true)
-            }
+    /// Makes `folder` with `Page 01.png`, `Page 02.png`, ... and `Pages.pdf` (one page each, in order).
+    nonisolated private static func writePages(_ pngs: [Data], to folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let width = max(2, String(pngs.count).count)
+        for (i, data) in pngs.enumerated() {
+            let page = String(repeating: "0", count: width - String(i + 1).count) + String(i + 1)
+            try data.write(to: folder.appendingPathComponent("Page \(page).png"))
         }
-        do {
-            let width = max(2, String(pngs.count).count)
-            for (i, data) in pngs.enumerated() {
-                guard ticket.isOpen else { throw CancellationError() }
-                let page = String(repeating: "0", count: width - String(i + 1).count) + String(i + 1)
-                try data.write(to: folder.appendingPathComponent("Page \(page).png"), options: .withoutOverwriting)
-            }
-            try pdf(of: pngs).write(to: folder.appendingPathComponent("Pages.pdf"), options: .withoutOverwriting)
-            guard ticket.claim() else { throw CancellationError() }
-        } catch {
-            try? FileManager.default.removeItem(at: folder)
-            throw error
-        }
-        return name
+        try pdf(of: pngs).write(to: folder.appendingPathComponent("Pages.pdf"))
     }
 
     /// One 16:9 PDF page per PNG, in order.
@@ -746,6 +713,8 @@ final class SocketServer {
         c.ended = true
         clients[c.id] = nil
         c.asker.leave()  // this client's picks still waiting on an app must not raise a window for nobody (the menu's are not touched)
+        for job in c.jobs where job.end() { job.task?.cancel() }
+        c.jobs = []
         if active === c {
             active = nil
             cancelPendingDown()

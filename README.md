@@ -62,7 +62,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 - Pen, marker, and eraser, plus shapes (line, arrow, rectangle, ellipse), text labels, and sticky notes.
 - Paste an image from the Mac clipboard onto the board.
 - Copy the board to the clipboard as a PNG, or save it to the Desktop as a PNG. If a pasted picture cannot be read, Copy and Save stop and the iPad explains why.
-- Copy, Save, and Save all never hang: if the Mac cannot finish in time (30 seconds for Copy and Save, up to 100 for Save all) it stops, saves nothing, and the iPad says **The Mac took too long**.
+- Copy, Save, and Save all never hang: if the Mac cannot finish in time (30 seconds for Copy and Save, up to 100 for Save all) it stops and the iPad says **The Mac took too long**. A save that stops puts nothing on the Desktop, and nothing already on the Desktop is ever deleted. Tapping one that is still waiting says it is still in progress.
 - Backgrounds: dark, white, grid, or dots. Undo is on the iPad toolbar and redo is under More. Opening More keeps a text or sticky note draft open. Undo and Redo discard the draft.
 - Next page: one tap keeps the page you drew, slides it off to the left, and gives you a fresh one to keep drawing on, on the iPad and in the Board window. Pages pile up on the iPad (a reload keeps them; a page that cannot be stored stays on the board, and the page says so), and Save all writes every page to a new Desktop folder as `Page 01.png`, `Page 02.png`, and so on, plus one `Pages.pdf`.
 - Tabs in the same browser share the kept pages. Save all keeps any pages added during the save. If a pasted picture cannot be read, Save all reports the affected page and keeps the pile.

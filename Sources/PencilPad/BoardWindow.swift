@@ -139,12 +139,6 @@ final class BoardWindow: NSObject {
         }
     }
 
-    /// Drops a page that never answered an export; the new one asks for its replay.
-    func reload() {
-        guard webView != nil else { return }
-        loadPage()
-    }
-
     /// The whole board as PNG data, drawn by the page itself at 3840x2160.
     func png() async throws -> Data {
         guard loaded, ready else { throw RenderError.unavailable }

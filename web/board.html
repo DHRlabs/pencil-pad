@@ -64,7 +64,7 @@
   function one(msg) {
     if (!msg || typeof msg !== 'object') return;
     if (msg.t === 'board' && msg.op !== 'bg') return;   // open, close, copy, save, state are not board content
-    if (msg.t === 'picture') { board.retryImage(msg.k); return; }   // the Mac stored it after an earlier load failed
+    if (msg.t === 'picture') { board.forget(msg.k); return; }   // the Mac stored it after an earlier load failed
     if (msg.t === 'ink' && msg.op === 'next') slideOff();   // the page just drawn slides off to the left, then the board is empty
     board.apply(msg);
   }
