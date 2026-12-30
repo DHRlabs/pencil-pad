@@ -1172,8 +1172,9 @@ function requestOpen() {
 // Copy and Save only go out once the window is open (the Mac reported open on this connection) and
 // this page has answered a replay request on this connection; otherwise the Mac would export an
 // empty board. If that is not true yet, open it and send the export as soon as it is, or give up
-// after 8 s. A save then waits up to 60 s for the Mac (a first save can sit behind a macOS prompt).
-let pendingExport = null, pendingSave = 0;
+// after 8 s. The Mac gives up on a copy or save after 30 s and says so; the page waits longer (45 s
+// for a copy, 60 s for a save) in case even that answer never comes.
+let pendingExport = null, pendingSave = 0, pendingCopy = 0;
 const exportReady = () => ready && stateOnConn && boardOpen === true && replayAnswered;
 
 const EXPORT_NAMES = { copy: 'Copy', save: 'Save', pages: 'Save all' };
@@ -1209,7 +1210,11 @@ function checkExport() {
 function sendExport(what) {
   if (what === 'pages') { sendPages(); return; }
   send(`{"t":"board","op":"${what}"}`);
-  if (what !== 'save') return;
+  if (what === 'copy') {
+    clearTimeout(pendingCopy);
+    pendingCopy = setTimeout(() => { pendingCopy = 0; toast('The Mac did not confirm the copy'); }, 45000);
+    return;
+  }
   toast('Saving…', true);   // the done message replaces this
   pendingSave = setTimeout(() => { pendingSave = 0; toast('The Mac did not confirm the save'); }, 60000);
 }
@@ -1223,6 +1228,7 @@ function macLost() {
   stateOnConn = false; replayAnswered = false; boardOpen = null;
   syncClosed();
   if (pendingExport) { clearTimeout(pendingExport.timer); toast(`Connection lost before ${EXPORT_NAMES[pendingExport.what]} could start`); pendingExport = null; }
+  if (pendingCopy) { clearTimeout(pendingCopy); pendingCopy = 0; toast('Connection lost during the copy'); }
   if (pendingSave) { clearTimeout(pendingSave); pendingSave = 0; toast('Connection lost during the save'); }
   if (pagesSaving) { clearTimeout(pagesSaving.timer); pagesSaving = null; toast('Connection lost during the save'); }
   annotReady = false;   // nothing is drawn, cleared or saved until the next hello has matched the marks up
@@ -1626,6 +1632,7 @@ function onBoard(m) {
   } else if (m.op === 'pasted') {
     if (m.ok) placeImage(m); else toast(m.why || 'Nothing to paste');
   } else if (m.op === 'done') {
+    if (m.what === 'copy') { clearTimeout(pendingCopy); pendingCopy = 0; }
     if (m.what === 'save' && pendingSave) { clearTimeout(pendingSave); pendingSave = 0; }
     if (m.what === 'copy') toast(m.ok ? 'Copied to Mac clipboard' : m.why || 'Copy failed');
     else toast(m.ok ? `Saved to Desktop: ${m.name || 'PencilPad Board.png'}` : m.why || 'Save failed');

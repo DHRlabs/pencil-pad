@@ -4,6 +4,26 @@ import Foundation
 import ImageIO
 import Network
 
+/// One export's deadline. Exactly one of the two wins: the finished work claims it, or the deadline expires it. A claim can come
+/// from the thread that wrote the file, so a write that finishes late is undone there and never reported.
+final class ExportTicket: @unchecked Sendable {
+    private enum State { case open, claimed, expired }
+    private let lock = NSLock()
+    private var state = State.open
+
+    var isOpen: Bool { lock.withLock { state == .open } }
+    func claim() -> Bool { move(to: .claimed) }
+    func expire() -> Bool { move(to: .expired) }
+
+    private func move(to next: State) -> Bool {
+        lock.withLock {
+            guard state == .open else { return false }
+            state = next
+            return true
+        }
+    }
+}
+
 @MainActor
 final class Client {
     let id: Int
@@ -451,19 +471,33 @@ final class SocketServer {
             send(c, ["t": "board", "op": "done", "what": what, "ok": false, "name": ""])
             return
         }
-        Task {
+        let ticket = ExportTicket()
+        var rendering = true
+        let task = Task {
+            var claimed = false
             var ok = false
             var name = ""
             var bytes = 0
             var why: String?
             do {
                 let data = try await board.png()
+                rendering = false
                 bytes = data.count
                 if what == "save" {
                     // The first write to the Desktop can sit behind a permission prompt.
-                    name = try await Task.detached { try Self.saveToDesktop(data) }.value
+                    name = try await Task.detached {
+                        guard ticket.isOpen else { throw CancellationError() }
+                        let name = try Self.saveToDesktop(data)
+                        guard ticket.claim() else {  // the iPad has already heard that it failed
+                            Self.removeFromDesktop(name)
+                            throw CancellationError()
+                        }
+                        return name
+                    }.value
                     ok = true
                 } else {
+                    guard ticket.claim() else { return }
+                    claimed = true
                     NSPasteboard.general.clearContents()
                     ok = NSPasteboard.general.setData(data, forType: .png)
                 }
@@ -472,11 +506,38 @@ final class SocketServer {
             } catch {
                 log.error("board \(what, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
+            if !ok, !claimed, !ticket.claim() { return }  // the deadline has already answered
             log.notice("board \(what, privacy: .public): \(ok ? "ok" : "failed", privacy: .public), \(bytes) bytes")
             var reply: [String: Any] = ["t": "board", "op": "done", "what": what, "ok": ok, "name": name]
             reply["why"] = why
             send(c, reply)
         }
+        deadline(Self.exportLimit, ticket, task) { [weak self] in
+            guard let self else { return }
+            if rendering { board.reload() }
+            let why = what == "copy" ? "The Mac took too long. Nothing was copied" : "The Mac took too long. Nothing was saved"
+            log.notice("board \(what, privacy: .public): failed, deadline")
+            send(c, ["t": "board", "op": "done", "what": what, "ok": false, "name": "", "why": why])
+        }
+    }
+
+    /// The most the Mac spends on a Copy or Save.
+    private static let exportLimit: TimeInterval = 30
+
+    /// After `seconds`, an export that has not finished is cancelled and `failed` answers for it.
+    private func deadline(_ seconds: TimeInterval, _ ticket: ExportTicket, _ task: Task<Void, Never>, failed: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            MainActor.assumeIsolated {
+                guard ticket.expire() else { return }
+                task.cancel()
+                failed()
+            }
+        }
+    }
+
+    nonisolated static func removeFromDesktop(_ name: String) {
+        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.removeItem(at: desktop.appendingPathComponent(name))
     }
 
     /// "PencilPad <kind> <yyyy-MM-dd at HH.mm.ss>" in local time: what Desktop saves are named, before any extension.
@@ -531,9 +592,12 @@ final class SocketServer {
             // that asked when the pages are drawn: a dropped or replaced iPad never gets a folder it did not hear about.
             let asker = c.id
             func stillAsked() -> Bool { !c.ended && active?.id == asker }
-            Task {
+            let ticket = ExportTicket()
+            var rendering = true
+            func fail(_ why: String) { if ticket.claim() { done(["ok": false, "why": why]) } }
+            let task = Task {
                 guard board.loaded else {
-                    done(["ok": false, "why": "The Board window is not ready; nothing was saved"])
+                    fail("The Board window is not ready; nothing was saved")
                     return
                 }
                 var pngs: [Data] = []
@@ -541,25 +605,32 @@ final class SocketServer {
                     do {
                         pngs.append(try await board.png(of: saving.pages[i] ?? []))
                     } catch BoardWindow.RenderError.missingPicture {
-                        done(["ok": false, "why": "A pasted picture on page \(i + 1) could not be read; nothing was saved"])
+                        fail("A pasted picture on page \(i + 1) could not be read; nothing was saved")
                         return
                     } catch {
-                        done(["ok": false, "why": "Page \(i + 1) could not be drawn; nothing was saved"])
+                        fail("Page \(i + 1) could not be drawn; nothing was saved")
                         return
                     }
+                    guard ticket.isOpen else { return }
                     guard stillAsked() else {
                         log.notice("pages save: client \(asker) is gone; nothing written")
                         return
                     }
                 }
+                rendering = false
                 do {
-                    let name = try await Task.detached { try Self.savePagesToDesktop(pngs) }.value
+                    let name = try await Task.detached { try Self.savePagesToDesktop(pngs, ticket: ticket) }.value
                     log.notice("pages save: \(n) pages to \(name, privacy: .public)")
                     done(["ok": true, "name": name, "n": n])
                 } catch {
                     log.error("pages save failed: \(error.localizedDescription, privacy: .public)")
-                    done(["ok": false, "why": "Could not write to the Desktop (\(error.localizedDescription)); nothing was saved"])
+                    fail("Could not write to the Desktop (\(error.localizedDescription)); nothing was saved")
                 }
+            }
+            deadline(min(100, Self.exportLimit + 2 * Double(n)), ticket, task) { [weak self] in
+                if rendering { self?.board.reload() }
+                log.notice("pages save: failed, deadline")
+                done(["ok": false, "why": "The Mac took too long. Nothing was saved"])
             }
         default:
             log.debug("client \(c.id): unknown pages op \(msg["op"] as? String ?? "", privacy: .public)")
@@ -567,13 +638,15 @@ final class SocketServer {
     }
 
     /// Writes `Page 01.png`, `Page 02.png`, ... and `Pages.pdf` (one page each, in order) into a new Desktop folder named
-    /// "PencilPad Pages <yyyy-MM-dd at HH.mm.ss>" and returns its name. A failed write removes the folder.
-    nonisolated static func savePagesToDesktop(_ pngs: [Data]) throws -> String {
+    /// "PencilPad Pages <yyyy-MM-dd at HH.mm.ss>" and returns its name. A failed write, or one that outlives the deadline, removes
+    /// the folder.
+    nonisolated static func savePagesToDesktop(_ pngs: [Data], ticket: ExportTicket) throws -> String {
         let stem = desktopStem("Pages")
         let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
         var n = 1
         var name = stem
         var folder = desktop.appendingPathComponent(name, isDirectory: true)
+        guard ticket.isOpen else { throw CancellationError() }
         while true {
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -587,10 +660,12 @@ final class SocketServer {
         do {
             let width = max(2, String(pngs.count).count)
             for (i, data) in pngs.enumerated() {
+                guard ticket.isOpen else { throw CancellationError() }
                 let page = String(repeating: "0", count: width - String(i + 1).count) + String(i + 1)
                 try data.write(to: folder.appendingPathComponent("Page \(page).png"), options: .withoutOverwriting)
             }
             try pdf(of: pngs).write(to: folder.appendingPathComponent("Pages.pdf"), options: .withoutOverwriting)
+            guard ticket.claim() else { throw CancellationError() }
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error
