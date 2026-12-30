@@ -492,7 +492,9 @@ final class Session {
             screens = Self.parseScreens(m["screens"])
         case "target":
             setTarget(Self.parseTarget(m["target"]))
-            if let why = m["why"] as? String { showToast(why) }
+            if let why = m["why"] as? String, !why.isEmpty { showToast(why) }
+        case "toast":
+            if let why = m["why"] as? String, !why.isEmpty { showToast(why) }
         case "windows":
             showWindows(m["list"])
         case "show":
