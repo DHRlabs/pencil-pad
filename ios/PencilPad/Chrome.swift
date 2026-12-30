@@ -243,9 +243,9 @@ private struct ExportButtons: View {
 
     var body: some View {
         let b = s.board
-        IconButton(symbol: "doc.on.clipboard", label: "Paste the Mac's clipboard picture onto the board") { s.press { b.paste() } }
-        IconButton(symbol: "doc.on.doc", label: "Copy the board to the Mac's clipboard") { s.press { b.exportBoard("copy") } }
-        IconButton(symbol: "square.and.arrow.down", label: "Save the board to the Mac's Desktop") { s.press { b.exportBoard("save") } }
+        IconButton(symbol: "doc.on.clipboard", label: "Paste the Mac's clipboard picture onto the board") { s.press { b.paste() } }.disabled(!s.isLive)
+        IconButton(symbol: "doc.on.doc", label: "Copy the board to the Mac's clipboard") { s.press { b.exportBoard("copy") } }.disabled(!s.isLive)
+        IconButton(symbol: "square.and.arrow.down", label: "Save the board to the Mac's Desktop") { s.press { b.exportBoard("save") } }.disabled(!s.isLive)
     }
 }
 
@@ -324,7 +324,7 @@ private struct StatusPill: View {
                     }
                 }
             }
-            Button("Pair again…", systemImage: "link") { s.press { s.pairAgain() } }
+            Button(s.isPaired ? "Pair again…" : "Pair with a Mac…", systemImage: "link") { s.press { s.pairAgain() } }
             Button("Unpair", systemImage: "trash", role: .destructive) { s.press { s.unpair() } }
             SwiftUI.Link(destination: privacyURL) { Label("Privacy Policy", systemImage: "hand.raised") }
         } label: {

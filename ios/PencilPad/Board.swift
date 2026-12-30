@@ -290,6 +290,7 @@ final class BoardController {
             guard let e = export, e.sent, e.what != "pages", m["what"] as? String == e.what, jint(m["rid"]) == e.id else { return }
             let ok = m["ok"] as? Bool == true
             endExport()
+            if !ok { onMac = [] }   // ask again next time which pictures the Mac has
             if e.what == "save" {
                 toast(ok ? "Saved to Desktop: \((m["name"] as? String) ?? "PencilPad Board.png")" : (m["why"] as? String ?? "Save failed"), false)
             } else {

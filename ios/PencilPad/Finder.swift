@@ -18,6 +18,7 @@ final class Finder {
     /// Local Network permission refused (or the network is unusable): the reason, else nil.
     var onBlocked: ((String?) -> Void)?
     private var browser: NWBrowser?
+    private var restart: DispatchWorkItem?
 
     func start() {
         guard browser == nil else { return }
@@ -38,7 +39,9 @@ final class Finder {
                     self.browser?.cancel()
                     self.browser = nil
                     self.onChange?([])
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { self.start() } }
+                    let again = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.start() } }
+                    self.restart = again
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: again)
                 default:
                     break
                 }
@@ -65,6 +68,8 @@ final class Finder {
 
     /// Stops browsing (the app went to the background); `start()` begins again.
     func stop() {
+        restart?.cancel()
+        restart = nil
         browser?.cancel()
         browser = nil
     }

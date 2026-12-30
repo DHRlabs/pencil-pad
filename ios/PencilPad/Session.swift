@@ -143,6 +143,7 @@ final class Session {
 
     var isPenActive: Bool { penActive }
     var isLive: Bool { phase == .live }
+    var isPaired: Bool { pairing != nil }
 
     // MARK: Start
 
@@ -308,9 +309,9 @@ final class Session {
     func choose(_ mac: FoundMac) {
         wantMac = mac.name   // remembered across launches at the Mac's hello
         macName = mac.name
-        resetConnection()
         halted = nil   // picking a Mac also takes it back, and leaves the demo
         if phase == .demo { phase = .searching }
+        resetConnection()
     }
 
     private func resetConnection() {
@@ -479,7 +480,7 @@ final class Session {
         active = now
         releaseStroke()
         if now {
-            finder.start()
+            if Debug.host == nil { finder.start() }
             backoff = Tuning.backoffStart
             if ready { notePencil() }
             ensureConnected()
