@@ -430,6 +430,7 @@ final class SocketServer {
         Task {
             let ok = await Task.detached { BoardImages.keep(data, as: k) }.value
             log.notice("board picture \(k, privacy: .public) from the iPad: \(ok ? "stored" : "refused", privacy: .public), \(data.count) bytes")
+            if ok { board.apply(["t": "picture", "k": k]) }  // the window may remember that it could not load it
             send(c, ["t": "img", "op": "have", "k": k, "ok": ok])
         }
     }

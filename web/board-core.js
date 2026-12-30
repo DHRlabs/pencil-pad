@@ -435,6 +435,13 @@ function createBoard() {
     },
     // Set by the page: called after a pasted image finishes loading, so it can redraw.
     onImage: null,
+    // The store has picture `k` now: one that failed to load earlier is loaded again.
+    retryImage(k) {
+      if (images.get(k)?.state !== 'failed') return;
+      images.delete(k);
+      const shown = items.filter((it) => it.kind === 'image' && it.img === k);
+      if (shown.length) loadImage(images, k).done.then(() => { touch(shown); if (board.onImage) board.onImage(); });
+    },
     // The cache entry for image `k` ({ el, state }), or undefined if it was never asked for or was dropped.
     image: (k) => images.get(k),
     canUndo: () => undoStack.length > 0,
