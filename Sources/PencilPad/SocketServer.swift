@@ -365,6 +365,21 @@ final class SocketServer {
         }
     }
 
+    /// A stored picture for the native iPad app, over this authenticated socket, in base64 parts. No parts: there is no such picture.
+    private func sendImage(_ c: Client, _ msg: [String: Any]) {
+        guard let k = msg["k"] as? String, BoardImages.isValid(k) else { return }
+        Task {
+            let parts = await Task.detached {
+                guard let data = BoardImages.data(k) else { return [String]() }
+                let size = 384 * 1024
+                return stride(from: 0, to: data.count, by: size).map { data[$0..<min($0 + size, data.count)].base64EncodedString() }
+            }.value
+            guard c === active else { return }
+            if parts.isEmpty { send(c, ["t": "img", "k": k]) }
+            for (i, part) in parts.enumerated() { send(c, ["t": "img", "k": k, "i": i, "n": parts.count, "data": part]) }
+        }
+    }
+
     /// Every ink message goes to the window unchanged; it applies exactly what the iPad applied.
     private func forwardInk(_ msg: [String: Any]) {
         log.debug("board: forwarding ink \(msg["op"] as? String ?? "", privacy: .public)")
@@ -777,6 +792,8 @@ final class SocketServer {
             handleAnnot(c, msg)
         case "pages":
             handlePages(c, msg)
+        case "img":
+            sendImage(c, msg)
         case "hello":
             break
         default:

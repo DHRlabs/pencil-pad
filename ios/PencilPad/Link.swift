@@ -13,8 +13,6 @@ final class Link {
 
     var onEvent: ((Event) -> Void)?
     private(set) var isOpen = false
-    /// Where the connection actually reached the Mac (an address and port), once it is open.
-    var remote: NWEndpoint? { conn.currentPath?.remoteEndpoint }
     private var done = false
     private let conn: NWConnection
 

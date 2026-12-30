@@ -169,7 +169,6 @@ final class Session {
             self?.tick += 1
             if self?.board.editing == nil { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
         }
-        board.imageURL = { [weak self] k in self?.imageURL(k) }
         annot.send = { [weak self] in self?.send($0) }
         annot.isReady = { [weak self] in self?.ready ?? false }
         annot.gen = { [weak self] in self?.target?.gen }
@@ -509,6 +508,8 @@ final class Session {
             annot.onMessage(m)
         case "pages":
             board.onPages(m)
+        case "img":
+            board.onImage(m)
         default:
             break  // pong
         }
@@ -958,19 +959,6 @@ final class Session {
         guard annotateAvailable || annot.on else { return }
         if !annot.on { setRight(false) }   // a right-click armed for the mouse must not wait behind the marks
         annot.toggle(windowTarget: annotateAvailable)
-    }
-
-    /// The Mac's page for a stored picture: the host and port the socket reached, one port down (the socket is page port + 1).
-    private func imageURL(_ k: String) -> URL? {
-        guard let token = pairing?.token, let remote = link?.remote, case let .hostPort(host, port) = remote, port.rawValue > 1 else { return nil }
-        let name: String
-        switch host {
-        case .ipv6(let a): name = "[" + a.debugDescription.replacingOccurrences(of: "%", with: "%25") + "]"
-        case .ipv4(let a): name = String(a.debugDescription.split(separator: "%")[0])
-        case .name(let n, _): name = n
-        @unknown default: return nil
-        }
-        return URL(string: "http://\(name):\(port.rawValue - 1)/\(token)/img/\(k)")
     }
 
     private func setPencilDown(_ on: Bool) { if pencilDown != on { pencilDown = on } }

@@ -16,6 +16,7 @@ final class BoardController {
     private static let textSizes: [Double: Double] = [0.0028: 0.032, 0.0048: 0.048, 0.0078: 0.075]
     private static let noteH = 0.16, noteW = (0.16 * 9 / 16 * 1e5).rounded() / 1e5
     private static let split = 40000, pasteFit = 0.8
+    private static let imagePartsMax = 256   // of 384 KB each, well past the biggest picture the Mac stores
     private static let exportNames = ["copy": "Copy", "save": "Save", "pages": "Save all"]
 
     struct Editing: Equatable, Hashable {
@@ -52,7 +53,6 @@ final class BoardController {
     @ObservationIgnored var send: (String) -> Void = { _ in }
     @ObservationIgnored var isReady: () -> Bool = { false }
     @ObservationIgnored var toast: (String, Bool) -> Void = { _, _ in }
-    @ObservationIgnored var imageURL: (String) -> URL? = { _ in nil }
     @ObservationIgnored var redraw: () -> Void = {}
     @ObservationIgnored var slideOff: () -> Void = {}
     @ObservationIgnored var onEditing: () -> Void = {}
@@ -79,6 +79,7 @@ final class BoardController {
     // Pictures
     @ObservationIgnored private var images: [String: UIImage] = [:]
     @ObservationIgnored private var imageState: [String: String] = [:]   // "loading" | "failed"
+    @ObservationIgnored private var imageParts: [String: (next: Int, data: Data)] = [:]
 
     init() {
         let d = UserDefaults.standard
@@ -239,6 +240,8 @@ final class BoardController {
         stateOnConn = false
         replayAnswered = false
         boardOpen = nil
+        imageParts = [:]
+        for (k, s) in imageState where s == "loading" { imageState[k] = nil }   // asked again on the next connection
         if let p = pendingExport {
             p.item.cancel()
             pendingExport = nil
@@ -378,23 +381,35 @@ final class BoardController {
         inkOp(["op": "image", "id": model.nextId(), "img": img, "x": r5((1 - w) / 2), "y": r5((1 - h) / 2), "w": r5(w), "h": r5(h)])
     }
 
+    /// Asked for over the socket the Mac has already authenticated, so the token never travels with it.
     private func loadImage(_ k: String) {
-        guard images[k] == nil, imageState[k] == nil else { return }
-        guard let url = imageURL(k) else { return }
+        guard images[k] == nil, imageState[k] == nil, isReady() else { return }
         imageState[k] = "loading"
-        URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
-            let ok = (response as? HTTPURLResponse)?.statusCode == 200
-            if !ok { log.notice("image \(k, privacy: .public): not loaded (status \((response as? HTTPURLResponse)?.statusCode ?? -1), error \(error.map { "\($0)" } ?? "none", privacy: .public))") }
-            let image = ok ? data.flatMap { UIImage(data: $0)?.preparingForDisplay() } : nil
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    if let image { self.images[k] = image; self.imageState[k] = nil } else { self.imageState[k] = "failed" }
-                    self.model.touch()
-                    self.redraw()
-                }
-            }
-        }.resume()
+        send(#"{"t":"img","k":"\#(k)"}"#)
+    }
+
+    /// The picture arrives as base64 parts, in order. A reply with no usable part means the Mac has no such picture.
+    func onImage(_ m: [String: Any]) {
+        guard let k = m["k"] as? String, imageState[k] == "loading" else { return }
+        var got = imageParts[k] ?? (next: 0, data: Data())
+        guard let n = jint(m["n"]), (1...Self.imagePartsMax).contains(n), jint(m["i"]) == got.next, got.next < n,
+              let part = (m["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { imageDone(k, nil); return }
+        got.data.append(part)
+        got.next += 1
+        if got.next < n { imageParts[k] = got; return }
+        imageParts[k] = nil
+        let data = got.data
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let image = UIImage(data: data)?.preparingForDisplay()
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.imageDone(k, image) } }
+        }
+    }
+
+    private func imageDone(_ k: String, _ image: UIImage?) {
+        imageParts[k] = nil
+        if let image { images[k] = image; imageState[k] = nil } else { imageState[k] = "failed"; log.notice("image \(k, privacy: .public): not loaded") }
+        model.touch()
+        redraw()
     }
 
     /// A connection came up: pictures that failed for want of a Mac are asked for again.
