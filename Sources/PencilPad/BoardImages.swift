@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 enum BoardImages {
     /// The largest stored image. Bigger ones are scaled down to fit inside it, never up.
     static let limit = (w: 3840, h: 2160)
+    /// The most bytes a picture given by the iPad may have.
+    static let byteLimit = 96 * 1024 * 1024
 
     static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("PencilPad/Images", isDirectory: true)
@@ -24,6 +26,30 @@ enum BoardImages {
     static func data(_ k: String) -> Data? {
         guard isValid(k) else { return nil }
         return try? Data(contentsOf: folder.appendingPathComponent("\(k).png"))
+    }
+
+    static func has(_ k: String) -> Bool {
+        isValid(k) && FileManager.default.fileExists(atPath: folder.appendingPathComponent("\(k).png").path)
+    }
+
+    /// A picture another Mac pasted, given back by the iPad. Only a PNG inside `limit` is kept, under its own id.
+    nonisolated static func keep(_ png: Data, as k: String) -> Bool {
+        guard isValid(k), png.count <= byteLimit,
+              let source = CGImageSourceCreateWithData(png as CFData, nil),
+              CGImageSourceGetType(source) as String? == UTType.png.identifier,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0, w <= limit.w, h <= limit.h,
+              CGImageSourceCreateImageAtIndex(source, 0, nil) != nil
+        else { return false }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try png.write(to: folder.appendingPathComponent("\(k).png"), options: .atomic)
+            return true
+        } catch {
+            log.error("board: image not stored: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     // MARK: Paste

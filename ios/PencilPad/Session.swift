@@ -163,6 +163,9 @@ final class Session {
 
     private func wireControllers() {
         board.send = { [weak self] in self?.send($0) }
+        board.sendThen = { [weak self] text, done in
+            if let link = self?.link { link.send(text, then: done) } else { done() }
+        }
         board.isReady = { [weak self] in self?.ready ?? false }
         board.toast = { [weak self] text, sticky in self?.showToast(text, sticky: sticky) }
         board.redraw = { [weak self] in self?.surface?.redrawBoard() }
@@ -1215,6 +1218,7 @@ final class Session {
 
     #if DEBUG
     private func logWire(_ text: String) {
+        if text.contains(#""op":"put""#) { return }
         if text.contains(#""t":"ping""#) || text.contains(#""t":"frame""#) || text.contains(#""t":"hello""#) { return }  // never the token
         if text.contains(#""t":"move""#) || text.contains(#""t":"hover""#) {
             wireCount += 1

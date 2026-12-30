@@ -88,11 +88,13 @@ final class Link {
         }
     }
 
-    func send(_ text: String) {
-        guard isOpen, !done else { return }
+    /// `then`: called once the frame has left, or at once when it cannot go.
+    func send(_ text: String, then: (@MainActor @Sendable () -> Void)? = nil) {
+        guard isOpen, !done else { then?(); return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "text", metadata: [meta])
-        conn.send(content: Data(text.utf8), contentContext: context, isComplete: true, completion: .idempotent)
+        let completion: NWConnection.SendCompletion = then.map { then in .contentProcessed { _ in MainActor.assumeIsolated { then() } } } ?? .idempotent
+        conn.send(content: Data(text.utf8), contentContext: context, isComplete: true, completion: completion)
     }
 
     /// Ends it from this side with a close frame (so the Mac lets go of any held button at once), and says nothing more.

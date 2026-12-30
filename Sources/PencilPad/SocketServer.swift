@@ -19,6 +19,11 @@ final class Client {
     var challenged = false
     /// The target choice whose marks this connection was last sent whole (nil: none yet).
     var annotSynced: Int?
+    /// Pictures asked for and not yet sent, oldest first: one goes out at a time.
+    var pictures: [String] = []
+    var sendingPictures = false
+    /// The picture this connection is giving the Mac, part by part.
+    var upload: (k: String, n: Int, next: Int, data: Data)?
     /// Version of the page's wire protocol, from its hello: 2 tags what it asks to see (`rev`) and expects tagged frames; a page whose
     /// hello has no `v` (main's) gets main's frames and has its `rev` ignored.
     var version = 1
@@ -365,18 +370,67 @@ final class SocketServer {
         }
     }
 
-    /// A stored picture for the native iPad app, over this authenticated socket, in base64 parts. No parts: there is no such picture.
-    private func sendImage(_ c: Client, _ msg: [String: Any]) {
+    // MARK: Pictures (the native iPad app, over this authenticated socket)
+
+    /// `img` with no op asks for a stored picture; `check` asks whether the Mac has one; `put` gives it one it lacks.
+    private func handleImage(_ c: Client, _ msg: [String: Any]) {
         guard let k = msg["k"] as? String, BoardImages.isValid(k) else { return }
+        switch msg["op"] as? String {
+        case nil:
+            guard c.pictures.count < 256, !c.pictures.contains(k) else { return }
+            c.pictures.append(k)
+            sendPictures(c)
+        case "check":
+            send(c, ["t": "img", "op": "have", "k": k, "ok": BoardImages.has(k)])
+        case "put":
+            takePicture(c, k, msg)
+        default:
+            break
+        }
+    }
+
+    /// Base64 parts, each sent after the one before has gone. No parts: there is no such picture.
+    private func sendPictures(_ c: Client) {
+        guard !c.sendingPictures else { return }
+        c.sendingPictures = true
         Task {
-            let parts = await Task.detached {
-                guard let data = BoardImages.data(k) else { return [String]() }
-                let size = 384 * 1024
-                return stride(from: 0, to: data.count, by: size).map { data[$0..<min($0 + size, data.count)].base64EncodedString() }
-            }.value
-            guard c === active else { return }
-            if parts.isEmpty { send(c, ["t": "img", "k": k]) }
-            for (i, part) in parts.enumerated() { send(c, ["t": "img", "k": k, "i": i, "n": parts.count, "data": part]) }
+            while c === active, !c.pictures.isEmpty {
+                let k = c.pictures.removeFirst()
+                guard let data = await Task.detached(operation: { BoardImages.data(k) }).value, !data.isEmpty else {
+                    send(c, ["t": "img", "k": k])
+                    continue
+                }
+                let size = 384 * 1024, n = (data.count + size - 1) / size
+                for i in 0..<n where c === active {
+                    let part = data.subdata(in: i * size..<min((i + 1) * size, data.count)).base64EncodedString()
+                    await withCheckedContinuation { done in
+                        write(c.conn, ["t": "img", "k": k, "i": i, "n": n, "data": part]) { done.resume() }
+                    }
+                }
+            }
+            c.sendingPictures = false
+        }
+    }
+
+    /// Parts in order, bounded; anything else drops the upload. The last one stores the picture and is answered.
+    private func takePicture(_ c: Client, _ k: String, _ msg: [String: Any]) {
+        func refuse() {
+            c.upload = nil
+            send(c, ["t": "img", "op": "have", "k": k, "ok": false])
+        }
+        guard let n = Self.integer(msg["n"], in: 1...4096), let i = Self.integer(msg["i"], in: 0...(n - 1)),
+              let part = (msg["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return refuse() }
+        if i == 0 { c.upload = (k, n, 0, Data()) }
+        guard c.upload?.k == k, c.upload?.n == n, c.upload?.next == i,
+              (c.upload?.data.count ?? 0) + part.count <= BoardImages.byteLimit else { return refuse() }
+        c.upload?.next += 1
+        c.upload?.data.append(part)
+        guard i == n - 1, let data = c.upload?.data else { return }
+        c.upload = nil
+        Task {
+            let ok = await Task.detached { BoardImages.keep(data, as: k) }.value
+            log.notice("board picture \(k, privacy: .public) from the iPad: \(ok ? "stored" : "refused", privacy: .public), \(data.count) bytes")
+            send(c, ["t": "img", "op": "have", "k": k, "ok": ok])
         }
     }
 
@@ -793,7 +847,7 @@ final class SocketServer {
         case "pages":
             handlePages(c, msg)
         case "img":
-            sendImage(c, msg)
+            handleImage(c, msg)
         case "hello":
             break
         default:
@@ -1033,12 +1087,13 @@ final class SocketServer {
         })
     }
 
-    private func write(_ conn: NWConnection, _ msg: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: msg) else { return }
+    private func write(_ conn: NWConnection, _ msg: [String: Any], then: (@Sendable () -> Void)? = nil) {
+        guard let data = try? JSONSerialization.data(withJSONObject: msg) else { then?(); return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "text", metadata: [meta])
         conn.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { error in
             if let error { log.error("send failed: \(error, privacy: .public)") }
+            then?()
         })
     }
 }

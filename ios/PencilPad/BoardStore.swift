@@ -1,7 +1,8 @@
 import Foundation
 
-/// What the iPad keeps between launches: the board on screen and the pile of pages kept with Next page. Plain JSON files in
-/// Application Support, one per page, so a dense page never rides along with the others. Nothing leaves the iPad.
+/// What the iPad keeps between launches: the board on screen, text still being typed, the pile of pages kept with Next page, and
+/// the pictures they show. Files in Application Support, one per page and per picture, so a dense page never rides along with
+/// the others. Pictures go only to a paired Mac that lacks them.
 enum BoardStore {
     private static var folder: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -12,6 +13,9 @@ enum BoardStore {
     private static var boardFile: URL { folder.appendingPathComponent("board.json") }
 
     private static var draftFile: URL { folder.appendingPathComponent("draft.json") }
+    private static var picturesFolder: URL { folder.appendingPathComponent("pictures", isDirectory: true) }
+    /// Past any 3840 by 2160 PNG the Mac stores.
+    static let pictureMax = 96 * 1024 * 1024
 
     private static func ensure(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -75,4 +79,40 @@ enum BoardStore {
     }
 
     static func removeDraft() { try? FileManager.default.removeItem(at: draftFile) }
+
+    // MARK: Pictures
+
+    /// `^[0-9a-f]{12}$`, so an id is always a safe file name.
+    static func isPictureId(_ k: String) -> Bool {
+        k.utf8.count == 12 && k.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
+    }
+
+    private static func pictureFile(_ k: String) -> URL { picturesFolder.appendingPathComponent(k + ".png") }
+
+    static func hasPicture(_ k: String) -> Bool { isPictureId(k) && FileManager.default.fileExists(atPath: pictureFile(k).path) }
+    static func loadPicture(_ k: String) -> Data? { isPictureId(k) ? try? Data(contentsOf: pictureFile(k)) : nil }
+
+    static func savePicture(_ k: String, _ data: Data) throws {
+        guard isPictureId(k), data.count <= pictureMax else { throw CocoaError(.fileWriteUnknown) }
+        try ensure(picturesFolder)
+        try data.write(to: pictureFile(k), options: .atomic)
+    }
+
+    static func pictureIds() -> Set<String> {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: picturesFolder.path)) ?? []
+        return Set(names.map { ($0 as NSString).deletingPathExtension }.filter(isPictureId))
+    }
+
+    static func removePicture(_ k: String) { if isPictureId(k) { try? FileManager.default.removeItem(at: pictureFile(k)) } }
+
+    /// The pictures the kept pages show. Throws if a page cannot be read.
+    static func keptPictureIds() throws -> Set<String> {
+        var out = Set<String>()
+        for url in try keptPages() {
+            for op in try loadPage(url) where op["op"] as? String == "image" {
+                if let k = op["img"] as? String { out.insert(k) }
+            }
+        }
+        return out
+    }
 }

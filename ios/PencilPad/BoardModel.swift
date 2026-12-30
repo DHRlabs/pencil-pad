@@ -172,7 +172,7 @@ final class BoardModel {
     private var idSeq = 0
     /// Bumps whenever anything already drawn changes (the canvas rebuilds its cached layer).
     private(set) var gen = 0
-    /// Image ids the board holds or can bring back; the picture cache keeps just these.
+    /// A picture was placed on the board.
     var onImageAdded: ((String) -> Void)?
 
     /// Something outside the model changed how it draws (a picture finished loading).
@@ -250,7 +250,8 @@ final class BoardModel {
         return keep
     }
 
-    private static func isImageId(_ s: String) -> Bool { s.range(of: "^[0-9a-f]{12}$", options: .regularExpression) != nil }
+    /// Image ids on the board now.
+    func shownImageIds() -> Set<String> { Set(items.filter { $0.kind == .image }.map(\.img)) }
 
     /// One ink or bg message, exactly as it crossed the wire. Anything else is ignored.
     func apply(_ m: [String: Any]) {
@@ -282,7 +283,7 @@ final class BoardModel {
             if id >= idSeq { idSeq = id + 1 }
             pushStep(.add(n))
         case "image":
-            guard let id = jint(m["id"]), byId[id] == nil, let img = m["img"] as? String, Self.isImageId(img) else { return }
+            guard let id = jint(m["id"]), byId[id] == nil, let img = m["img"] as? String, BoardStore.isPictureId(img) else { return }
             let n = Item(.image, id: id)
             n.img = img
             n.x = r5(clamp01(jnum(m["x"], 0))); n.y = r5(clamp01(jnum(m["y"], 0)))
