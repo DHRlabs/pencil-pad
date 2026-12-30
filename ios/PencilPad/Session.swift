@@ -309,6 +309,8 @@ final class Session {
         wantMac = mac.name   // remembered across launches at the Mac's hello
         macName = mac.name
         resetConnection()
+        halted = nil   // picking a Mac also takes it back, and leaves the demo
+        if phase == .demo { phase = .searching }
     }
 
     private func resetConnection() {
