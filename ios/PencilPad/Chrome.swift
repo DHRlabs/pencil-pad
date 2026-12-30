@@ -456,9 +456,11 @@ private struct EditorView: View {
             let width = note ? e.w * a.width : max(220, min(a.width * 0.5, a.maxX - left))
             let height = max(note ? e.h * a.height : 0, 3 * fs * (note ? 1.2 : 1.25) + 2 * pad)
             let cardH = height + 56
+            let cardW = max(width, 190)   // Cancel and Done stay on one line beside a narrow note
+            let x = max(8, min(left, g.size.width - cardW - 8))
             let minTop = s.safeTop + Tuning.barInset + Session.barStack(s.barRows) + 6
             let y = max(minTop, min(top, g.size.height - keyboard - cardH - 8))
-            VStack(alignment: .trailing, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
                 TextEditor(text: $text)
                     .scrollContentBackground(.hidden)
                     .font(.system(size: fs, weight: note ? .medium : .semibold))
@@ -475,9 +477,11 @@ private struct EditorView: View {
                     Button("Done") { s.board.commitEditor(text) }
                         .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(.black)
                 }
+                .fixedSize()
+                .frame(width: width >= 190 ? width : nil, alignment: .trailing)
             }
-            .frame(width: width, alignment: .trailing)
-            .position(x: left + width / 2, y: y + cardH / 2)
+            .frame(width: cardW, alignment: .leading)
+            .position(x: x + cardW / 2, y: y + cardH / 2)
         }
         .onAppear { text = s.board.draft; focused = true }   // a view made again keeps what was typed
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
