@@ -1,6 +1,7 @@
 import SwiftUI
 
 private let accent = Color(red: 0.25, green: 0.85, blue: 1)
+private let privacyURL = URL(string: "https://dhrlabs.com/pencilpad/privacy/")!
 
 extension View {
     /// Liquid Glass where the system has it, a material before that.
@@ -325,6 +326,7 @@ private struct StatusPill: View {
             }
             Button("Pair again…", systemImage: "link") { s.press { s.pairAgain() } }
             Button("Unpair", systemImage: "trash", role: .destructive) { s.press { s.unpair() } }
+            SwiftUI.Link(destination: privacyURL) { Label("Privacy Policy", systemImage: "hand.raised") }
         } label: {
             HStack(spacing: 8) {
                 Circle().fill(color).frame(width: 9, height: 9)
@@ -641,6 +643,7 @@ private struct PairingView: View {
                     ForEach(s.found) { mac in Label(mac.name, systemImage: "desktopcomputer").font(.callout) }
                 }
                 .padding(.top, 8)
+                SwiftUI.Link("Privacy Policy", destination: privacyURL).font(.callout).tint(accent)
             }
             .foregroundStyle(.white)
             .padding(32)

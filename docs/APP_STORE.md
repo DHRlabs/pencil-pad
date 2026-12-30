@@ -15,7 +15,7 @@ PencilPad is iPad only and targets iPadOS 17 or later. The Xcode project uses bu
 
 **Keywords** (100 max, comma-separated, no spaces):
 ```
-pen tablet,apple pencil,wacom,whiteboard,annotate,draw,mac,sidecar,stylus,markup,teams,board
+pen tablet,apple pencil,whiteboard,annotate,draw,mac,stylus,markup,board
 ```
 
 **Description** (4000 max):
@@ -23,7 +23,7 @@ pen tablet,apple pencil,wacom,whiteboard,annotate,draw,mac,sidecar,stylus,markup
 PencilPad turns your iPad and Apple Pencil into a pen tablet for your Mac. It needs the free PencilPad Mac app, which runs in the menu bar.
 
 MOUSE MODE
-The Pencil drives the Mac cursor on the screen or the window you pick. Touch lightly to aim, press to click. Pressure and tilt go to apps that use them. Pinch to zoom into part of the screen. Fingers and palms never click.
+The Pencil drives the Mac cursor on the screen or the window you pick. Touch lightly to aim, press to click. On Apple Pencil models that support them, pressure and tilt go to apps that use them. Pinch to zoom into part of the screen. Fingers and palms never click.
 
 SHOW
 See the Mac window or screen live on the iPad while you draw on it.
@@ -47,7 +47,7 @@ The first release of PencilPad for iPad.
 
 **Support URL**: https://github.com/DHRlabs/pencil-pad
 **Marketing URL**: https://github.com/DHRlabs/pencil-pad
-**Privacy policy**: Publish [the policy](PRIVACY.md) at a public URL and verify that it opens before adding it to the listing.
+**Privacy Policy URL**: https://dhrlabs.com/pencilpad/privacy/ (the published copy of [the policy](PRIVACY.md); verify that it opens before submitting).
 
 ## 2. Price and age
 
@@ -71,7 +71,7 @@ PencilPad is a client for a free companion Mac app (menu bar, macOS 15+) that tu
 
 Without a Mac: on the first screen tap "Try the Board without a Mac". The whole Board (pen, marker, eraser, shapes, text, sticky notes, backgrounds, undo and redo, Next page, page pile) works there, and a finger draws as well as a Pencil. Copy, Save, Paste and Mouse mode need the Mac.
 
-With a Mac: download PencilPad-mac.zip from https://github.com/DHRlabs/pencil-pad/releases (notarized), open it, allow Accessibility and Local Network, click the pencil icon in the menu bar, choose "Copy iPad link", then in the iPad app tap Paste. The app finds the Mac by Bonjour and connects. Mouse mode, Annotate, and drawing on a connected Board need an Apple Pencil; by design a finger never moves the Mac cursor or draws on a connected board, and only presses buttons and zooms.
+With a Mac: download PencilPad-mac.zip from https://github.com/DHRlabs/pencil-pad/releases (notarized), open it, allow Accessibility and Local Network, click the pencil icon in the menu bar, choose "Copy iPad link", then in the iPad app tap Paste. The app lists the Macs it finds by Bonjour; tap the name of your Mac to connect. To try Show, also allow Screen Recording for PencilPad on the Mac (System Settings, Privacy & Security), then tap the eye button. Mouse mode, Annotate, and drawing on a connected Board need an Apple Pencil; by design a finger never moves the Mac cursor or draws on a connected board, and only presses buttons and zooms.
 
 Local Network permission is used to find and talk to the user's own Mac. Nothing is sent to the internet.
 ```

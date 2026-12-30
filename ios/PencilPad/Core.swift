@@ -32,7 +32,7 @@ enum Mode: String, Sendable {
     case mouse, board
 }
 
-/// Aim (the Wacom tip threshold): a touch lighter than this moves the cursor without clicking.
+/// Aim (the tip threshold): a touch lighter than this moves the cursor without clicking.
 enum AimMode: String, CaseIterable, Sendable {
     case off, soft, firm
 
