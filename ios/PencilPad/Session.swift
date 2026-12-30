@@ -164,7 +164,7 @@ final class Session {
     private func wireControllers() {
         board.send = { [weak self] in self?.send($0) }
         board.sendThen = { [weak self] text, done in
-            if let link = self?.link { link.send(text, then: done) } else { done() }
+            if let link = self?.link { link.send(text, then: done) } else { done(false) }
         }
         board.isReady = { [weak self] in self?.ready ?? false }
         board.toast = { [weak self] text, sticky in self?.showToast(text, sticky: sticky) }

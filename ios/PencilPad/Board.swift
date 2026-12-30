@@ -69,8 +69,8 @@ final class BoardController {
 
     @ObservationIgnored let model = BoardModel()
     @ObservationIgnored var send: (String) -> Void = { _ in }
-    /// Sends, then calls back once the frame has left (or cannot), so a long transfer never piles up.
-    @ObservationIgnored var sendThen: (String, @escaping @MainActor @Sendable () -> Void) -> Void = { _, done in done() }
+    /// Calls back with whether the connection sent the frame, so a long transfer never piles up.
+    @ObservationIgnored var sendThen: (String, @escaping @MainActor @Sendable (Bool) -> Void) -> Void = { _, done in done(false) }
     @ObservationIgnored var isReady: () -> Bool = { false }
     @ObservationIgnored var toast: (String, Bool) -> Void = { _, _ in }
     @ObservationIgnored var redraw: () -> Void = {}
@@ -92,6 +92,7 @@ final class BoardController {
     // Export: Copy, Save and Save all wait until the Mac window is open and has been replayed into.
     @ObservationIgnored private var stateOnConn = false
     @ObservationIgnored private var replayAnswered = false
+    @ObservationIgnored private var replayPending = false
     @ObservationIgnored private var replaying = false
     @ObservationIgnored private var export: Export?
     @ObservationIgnored private var exportSeq = 0
@@ -110,7 +111,8 @@ final class BoardController {
     @ObservationIgnored private var connection = 0
     @ObservationIgnored private var onMac: Set<String> = []
     @ObservationIgnored private var giving: Task<Bool, Never>?
-    @ObservationIgnored private var asking: (k: String, answer: CheckedContinuation<Bool?, Never>)?
+    @ObservationIgnored private var asking: (k: String, id: Int, answer: CheckedContinuation<Bool?, Never>)?
+    @ObservationIgnored private var askSeq = 0
     @ObservationIgnored private var askTimer: DispatchWorkItem?
 
     init() {
@@ -239,31 +241,42 @@ final class BoardController {
 
     func requestOpen() { send(#"{"t":"board","op":"open"}"#) }
 
+    private func replayIfNeeded() {
+        guard replayPending, !replaying, boardOpen == true else { return }
+        replaying = true
+        let conn = connection, owner = export?.id
+        let current: @MainActor () -> Bool = { [weak self] in
+            self?.connection == conn && self?.boardOpen == true && (owner == nil || self?.export?.id == owner)
+        }
+        Task {
+            let given = await giveMac(while: current) { [model] in model.shownImageIds() }
+            guard conn == connection, isReady() else { return }
+            replaying = false
+            guard current() else { replayIfNeeded(); return }
+            guard given else {
+                if export?.sent == false { failExport("A picture could not be sent to the Mac. Nothing was saved or copied") }
+                else { toast("A picture could not be sent to the Mac", false) }
+                return
+            }
+            sendReplay()
+            replayPending = false
+            replayAnswered = true
+            checkExport()
+        }
+    }
+
     func onBoard(_ m: [String: Any]) {
         switch m["op"] as? String {
         case "replay":
             replayAnswered = false
-            replaying = true
-            // Pictures given on behalf of a waiting export stop when it ends; the replay itself still goes.
-            let conn = connection, owner = export?.id
-            let current: @MainActor () -> Bool = { [weak self] in self?.connection == conn && (owner == nil || self?.export?.id == owner) }
-            Task {
-                let given = await giveMac(while: current) { [model] in model.shownImageIds() }
-                guard conn == connection, isReady() else { return }
-                replaying = false
-                sendReplay()
-                replayAnswered = true
-                if !given && current() {
-                    if export?.sent == false { failExport("A picture could not be sent to the Mac. Nothing was saved or copied") }
-                    else { toast("A picture could not be sent to the Mac", false) }
-                }
-                checkExport()
-            }
+            replayPending = true
+            replayIfNeeded()
         case "state":
             let wasOpen = boardOpen == true
             boardOpen = (m["open"] as? Bool) ?? false
             stateOnConn = true
             if wasOpen, boardOpen == false, export?.sent == false { failExport("The Board window was closed on the Mac. Nothing was saved or copied") }
+            replayIfNeeded()
             checkExport()
             revision += 1
         case "pasted":
@@ -312,6 +325,7 @@ final class BoardController {
     func macLost() {
         stateOnConn = false
         replayAnswered = false
+        replayPending = false
         replaying = false
         boardOpen = nil
         connection += 1
@@ -413,27 +427,35 @@ final class BoardController {
         }
     }
 
-    /// The reply's time starts once the request has left, so a slow send does not eat into it.
     private func sendRequest() {
-        guard var e = export else { return }
-        e.sent = true
-        export = e
+        guard let e = export else { return }
         // Longer than the Mac's own limit, so its answer comes first.
         let macLimit = e.what == "pages" ? min(100, 30 + 2 * Double(e.pages.count)) : 30
         let id = e.id, why = e.what == "copy" ? "The Mac did not confirm the copy" : "The Mac did not confirm the save"
-        let left: @MainActor @Sendable () -> Void = { [weak self] in self?.armDeadline(id, macLimit + 10, why) }
+        let name = Self.exportNames[e.what] ?? e.what
+        func submit(_ request: String) {
+            export?.sent = true
+            export?.openCheck?.cancel()
+            export?.deadline?.cancel()
+            export?.deadline = nil
+            sendThen(request) { [weak self] sent in
+                guard let self, self.export?.id == id else { return }
+                if sent { self.armDeadline(id, macLimit + 10, why) }
+                else { self.failExport("The \(name) request could not be sent to the Mac") }
+            }
+        }
         if e.what == "pages" {
             toast("Saving pages…", true)
-            sendPages(e.pages, rid: id, then: left)
+            sendPages(e.pages, rid: id, submit: submit)
         } else {
             toast(e.what == "copy" ? "Copying…" : "Saving…", true)
-            sendThen(#"{"t":"board","op":"\#(e.what)","rid":\#(id)}"#, left)
+            submit(#"{"t":"board","op":"\#(e.what)","rid":\#(id)}"#)
         }
     }
 
     func saveAll() { exportBoard("pages") }
 
-    private func sendPages(_ list: [[[String: Any]]], rid: Int, then: @escaping @MainActor @Sendable () -> Void) {
+    private func sendPages(_ list: [[[String: Any]]], rid: Int, submit: (String) -> Void) {
         func text(_ o: [String: Any]) -> String? { (try? JSONSerialization.data(withJSONObject: o)).flatMap { String(data: $0, encoding: .utf8) } }
         func frame(_ o: [String: Any]) { if let t = text(o) { send(t) } }
         frame(["t": "pages", "op": "begin", "rid": rid])
@@ -452,7 +474,7 @@ final class BoardController {
             }
             flush()
         }
-        if let last = text(["t": "pages", "op": "save", "rid": rid, "n": list.count]) { sendThen(last, then) }
+        submit(#"{"t":"pages","op":"save","rid":\#(rid),"n":\#(list.count)}"#)
     }
 
     // MARK: Next page
@@ -679,12 +701,12 @@ final class BoardController {
                 let kept = await BoardStore.offMain { BoardStore.hasPicture(k) }
                 guard current() else { break }
                 guard kept else { continue }
-                var has = await ask(k) { self.send(#"{"t":"img","op":"check","k":"\#(k)"}"#) }
+                var has = await ask(k) { _ in self.send(#"{"t":"img","op":"check","k":"\#(k)"}"#) }
                 if has == false && current() {
                     let data = await BoardStore.offMain { BoardStore.loadPicture(k) }
                     guard current(), let data else { break }
                     if export != nil { toast("Sending pictures…", true) }   // whatever ends the export replaces this
-                    has = await ask(k) { Task { await self.put(k, data, while: current) } }
+                    has = await ask(k) { id in Task { await self.put(k, data, id: id, while: current) } }
                 }
                 guard has == true, current() else { break }
                 onMac.insert(k)
@@ -695,17 +717,22 @@ final class BoardController {
         return await task.value
     }
 
-    private func ask(_ k: String, _ go: () -> Void) async -> Bool? {
+    private func ask(_ k: String, _ go: (Int) -> Void) async -> Bool? {
         await withCheckedContinuation { c in
-            asking = (k, c)
-            armAsk()
-            go()
+            askSeq += 1
+            asking = (k, askSeq, c)
+            armAsk(askSeq)
+            go(askSeq)
         }
     }
 
-    private func armAsk() {
+    private func armAsk(_ id: Int) {
         askTimer?.cancel()
-        let item = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.answer(nil) } }
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                if self?.asking?.id == id { self?.answer(nil) }
+            }
+        }
         askTimer = item
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.stall, execute: item)
     }
@@ -718,15 +745,19 @@ final class BoardController {
         waiting?.answer.resume(returning: has)
     }
 
-    private func put(_ k: String, _ data: Data, while current: @MainActor () -> Bool) async {
+    private func put(_ k: String, _ data: Data, id: Int, while current: @MainActor () -> Bool) async {
         let n = (data.count + Self.putPart - 1) / Self.putPart
         for i in 0..<n {
-            guard asking?.k == k else { return }
+            guard asking?.id == id else { return }
             guard current() else { answer(nil); return }   // the Mac will not answer half a picture
-            armAsk()
+            armAsk(id)
             let part = data.subdata(in: i * Self.putPart..<min((i + 1) * Self.putPart, data.count)).base64EncodedString()
-            await withCheckedContinuation { c in
-                sendThen(#"{"t":"img","op":"put","k":"\#(k)","i":\#(i),"n":\#(n),"data":"\#(part)"}"#) { c.resume() }
+            let sent = await withCheckedContinuation { c in
+                sendThen(#"{"t":"img","op":"put","k":"\#(k)","i":\#(i),"n":\#(n),"data":"\#(part)"}"#) { c.resume(returning: $0) }
+            }
+            if !sent {
+                if asking?.id == id { answer(nil) }
+                return
             }
         }
     }

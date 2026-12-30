@@ -62,7 +62,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 - Pen, marker, and eraser, plus shapes (line, arrow, rectangle, ellipse), text labels, and sticky notes.
 - Paste an image from the Mac clipboard onto the board.
 - Copy the board to the clipboard as a PNG, or save it to the Desktop as a PNG. If a pasted picture cannot be read, Copy and Save stop and the iPad explains why.
-- Copy, Save, and Save all never hang: if the Mac cannot finish in time (30 seconds for Copy and Save, up to 100 for Save all) it stops and the iPad says **The Mac took too long**. A save that stops puts nothing on the Desktop, and nothing already on the Desktop is ever deleted. Tapping one that is still waiting says it is still in progress.
+- The Mac has 30 seconds to prepare a Copy or Save and up to 100 seconds for Save all. If it runs out of time before delivery, the iPad says **The Mac took too long**. A canceled copy preserves the clipboard and a canceled save leaves the Desktop alone. Tapping one that is still waiting says it is still in progress.
 - Backgrounds: dark, white, grid, or dots. Undo is on the iPad toolbar and redo is under More. Opening More keeps a text or sticky note draft open. Undo and Redo discard the draft.
 - Next page: one tap keeps the page you drew, slides it off to the left, and gives you a fresh one to keep drawing on, on the iPad and in the Board window. Pages pile up on the iPad (a reload keeps them; a page that cannot be stored stays on the board, and the page says so), and Save all writes every page to a new Desktop folder as `Page 01.png`, `Page 02.png`, and so on, plus one `Pages.pdf`.
 - Tabs in the same browser share the kept pages. Save all keeps any pages added during the save. If a pasted picture cannot be read, Save all reports the affected page and keeps the pile.
@@ -98,7 +98,7 @@ The native iPad app (`ios/`) connects to a Mac build from this checkout. It shar
 - Includes Mouse mode, Aim, Zoom, the window picker, Show, Annotate, and Board with Next page and Save all.
 - The Board keeps working with no Mac: **Try the Board without a Mac** on the first screen opens it, and a finger draws there too. Copy, Save, Paste and Mouse mode need the Mac.
 - One Copy, Save, or Save all runs at a time. Save all writes the pages that exist when you tap it, so a page you keep while it runs stays on the iPad. Closing the Board window on the Mac before the request is made cancels it with a message.
-- The board, the page pile and their pasted pictures are kept on the iPad in the app's own storage, so Save all works on whichever paired Mac you use.
+- The board, the page pile and their pasted pictures are kept on the iPad, so Save all works on whichever paired Mac you use. If the Mac's Board window closes during a replay, reopening it retries the missing pictures.
 - Uses Apple frameworks only, and loads nothing from the internet. Pasted pictures travel over the paired connection.
 
 Open `ios/PencilPad.xcodeproj` in Xcode and build the `PencilPad` scheme for the iOS Simulator. For a device build, select your signing team locally. See the [App Store submission guide](docs/APP_STORE.md) and [privacy policy](docs/PRIVACY.md).

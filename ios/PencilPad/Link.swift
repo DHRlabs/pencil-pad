@@ -88,12 +88,14 @@ final class Link {
         }
     }
 
-    /// `then`: called once the frame has left, or at once when it cannot go.
-    func send(_ text: String, then: (@MainActor @Sendable () -> Void)? = nil) {
-        guard isOpen, !done else { then?(); return }
+    /// `then`: whether the connection processed the frame without an error.
+    func send(_ text: String, then: (@MainActor @Sendable (Bool) -> Void)? = nil) {
+        guard isOpen, !done else { then?(false); return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "text", metadata: [meta])
-        let completion: NWConnection.SendCompletion = then.map { then in .contentProcessed { _ in MainActor.assumeIsolated { then() } } } ?? .idempotent
+        let completion: NWConnection.SendCompletion = then.map { then in
+            .contentProcessed { error in MainActor.assumeIsolated { then(error == nil) } }
+        } ?? .idempotent
         conn.send(content: Data(text.utf8), contentContext: context, isComplete: true, completion: completion)
     }
 
