@@ -476,7 +476,7 @@ private struct EditorView: View {
             .frame(width: width, alignment: .trailing)
             .position(x: left + width / 2, y: y + cardH / 2)
         }
-        .onAppear { focused = true }
+        .onAppear { text = s.board.draft; focused = true }   // a view made again keeps what was typed
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
             guard let f = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             keyboard = max(0, UIScreen.main.bounds.height - f.minY)

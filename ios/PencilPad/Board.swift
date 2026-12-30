@@ -257,6 +257,7 @@ final class BoardController {
     private var exportReady: Bool { isReady() && stateOnConn && boardOpen == true && replayAnswered }
 
     func exportBoard(_ what: String) {
+        finishEditor()   // typed text belongs to the page on screen, as on the web page
         guard isReady() else { toast("Not connected to the Mac", false); return }
         if what == "save", pendingSave != nil { return }
         if what == "pages", pagesSaving != nil { return }
@@ -352,6 +353,7 @@ final class BoardController {
     // MARK: Next page
 
     func nextPage() {
+        finishEditor()   // typed text belongs to this page
         guard !model.items.isEmpty else { toast("This page is empty", false); return }
         lift()   // an open stroke or shape ends on this page
         do {
@@ -368,6 +370,7 @@ final class BoardController {
     // MARK: Paste
 
     func paste() {
+        finishEditor()
         guard isReady() else { toast("Not connected to the Mac", false); return }
         send(#"{"t":"board","op":"paste"}"#)
     }
@@ -425,6 +428,7 @@ final class BoardController {
     func clear() { finishEditor(); inkOp(["op": "clear"]) }
 
     func cycleBackground() {
+        finishEditor()
         let all = BoardLimits.bgs
         inkOp(["op": "bg", "bg": all[(all.firstIndex(of: model.bg)! + 1) % all.count]])
     }
