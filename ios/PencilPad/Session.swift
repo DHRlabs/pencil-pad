@@ -474,6 +474,7 @@ final class Session {
     /// (or another iPad) can take over without a "replaced".
     private func backgrounded() {
         releaseStroke()
+        board.flushSave()
         retryItem?.cancel()
         retryItem = nil
         dropLink()

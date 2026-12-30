@@ -156,6 +156,9 @@ final class BoardController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
     }
 
+    /// Writes what is still waiting for the save timer, as the web page does when it is hidden.
+    func flushSave() { if saveItem != nil || saveDeferred { saveNow() } }
+
     func saveNow() {
         saveItem?.cancel()
         saveItem = nil
