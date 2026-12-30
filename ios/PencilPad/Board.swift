@@ -909,7 +909,7 @@ final class BoardController {
         draft = ""
         BoardStore.removeDraft()
         onEditing()
-        let t = text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        let t = BoardLimits.capped(text, e.kind).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
         guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }   // empty text cancels
         if e.kind == "note" {   // the font size and line breaks are decided here, once, and travel in the op
             let L = TextMeasure.fitNote(t, e.w, e.h)

@@ -43,6 +43,22 @@ enum BoardLimits {
     static let textWeight = UIFont.Weight.semibold, noteWeight = UIFont.Weight.medium
     static let lineH = 1.25, noteLineH = 1.2
     static let textBase = 0.98, noteBase = 0.956
+
+    /// `new` held to the label's or note's limit, counted in UTF-16 units as the web page's `maxlength` does. What was
+    /// just put into `old` is cut, not the end of what was already there.
+    static func capped(_ new: String, _ kind: String, after old: String = "") -> String {
+        let limit = kind == "note" ? noteMax : textMax
+        var over = new.utf16.count - limit
+        guard over > 0 else { return new }
+        let a = Array(old), b = Array(new)
+        var head = 0, tail = 0
+        while head < min(a.count, b.count), a[head] == b[head] { head += 1 }
+        while tail < min(a.count, b.count) - head, a[a.count - 1 - tail] == b[b.count - 1 - tail] { tail += 1 }
+        var put = b[head..<b.count - tail]
+        while over > 0, let last = put.popLast() { over -= last.utf16.count }
+        let out = String(b[..<head]) + String(put) + String(b[(b.count - tail)...])
+        return over > 0 ? capped(out, kind) : out
+    }
 }
 
 @inline(__always) private func finite(_ v: Double) -> Bool { v.isFinite }

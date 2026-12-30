@@ -471,7 +471,11 @@ private struct EditorView: View {
                     .background(note ? Color(BoardDraw.noteTint(e.color)) : Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: note ? min(width, height) * 0.05 : 4))
                     .overlay(RoundedRectangle(cornerRadius: note ? min(width, height) * 0.05 : 4).stroke(accent.opacity(0.85), lineWidth: 2))
                     .focused($focused)
-                    .onChange(of: text) { _, new in s.board.draft = new }
+                    .onChange(of: text) { old, new in
+                        let held = BoardLimits.capped(new, e.kind, after: old)
+                        if held != new { text = held }
+                        s.board.draft = held
+                    }
                 HStack(spacing: 8) {
                     Button("Cancel") { s.board.cancelEditor() }
                         .buttonStyle(.bordered).tint(.white)
