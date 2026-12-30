@@ -280,11 +280,26 @@ final class Session {
 
     /// Forgets the link and the Mac, here and in the Keychain.
     func unpair() {
-        Vault.delete()
+        guard Vault.delete() else {
+            showToast("Could not unpair: the link is still in this iPad's Keychain")
+            return
+        }
         UserDefaults.standard.removeObject(forKey: "pencilpad.lastMac")
         unsavedLink = nil
         forgetMac()
         pairAgain()
+    }
+
+    /// The new link could not be saved: back to what the iPad still holds, its link and Mac name together.
+    private func pairingFailed() {
+        pairing = Vault.load()
+        wantMac = stored("lastMac")
+        macName = wantMac ?? ""
+        let note = "This iPad could not save the new pairing in its Keychain, so nothing changed. Paste the link to try again."
+        pairingNote = note
+        showToast("Could not save the new pairing")
+        if pairing == nil { phase = .needsPairing } else { phase = .searching }
+        resetConnection()
     }
 
     func choose(_ mac: FoundMac) {
@@ -491,6 +506,11 @@ final class Session {
         case "challenge":
             answerChallenge(m["nonce"] as? String)
         case "hello":
+            if let text = unsavedLink {   // accepted: this link is the pairing from now on, once the Keychain has it
+                unsavedLink = nil
+                guard Vault.save(text) else { pairingFailed(); return }
+                showToast("Paired")
+            }
             ready = true
             retrying = false
             backoff = Tuning.backoffStart
@@ -503,11 +523,6 @@ final class Session {
             phase = .live
             notePencil()  // a fresh idle period starts when the connection does
             if !macName.isEmpty, Debug.host == nil { UserDefaults.standard.set(macName, forKey: "pencilpad.lastMac") }
-            if let text = unsavedLink {   // accepted: this link is the pairing from now on
-                unsavedLink = nil
-                Vault.save(text)
-                showToast("Paired")
-            }
             setTarget(Self.parseTarget(m["target"]) ?? screens.first(where: \.main).map { TargetInfo(id: $0.id, name: $0.name, w: $0.w, h: $0.h, app: nil) })
         case "screens":
             screens = Self.parseScreens(m["screens"])

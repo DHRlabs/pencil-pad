@@ -42,7 +42,8 @@ enum Vault {
         return Pairing.parse(text)
     }
 
-    static func save(_ text: String) {
+    /// False: the Keychain still holds what it held before.
+    static func save(_ text: String) -> Bool {
         let value: [String: Any] = [
             kSecValueData as String: Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8),
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -50,10 +51,12 @@ enum Vault {
         var status = SecItemUpdate(base as CFDictionary, value as CFDictionary)
         if status == errSecItemNotFound { status = SecItemAdd(base.merging(value) { $1 } as CFDictionary, nil) }
         if status != errSecSuccess { log.error("keychain save failed: \(status)") }
+        return status == errSecSuccess
     }
 
-    static func delete() {
+    static func delete() -> Bool {
         let status = SecItemDelete(base as CFDictionary)
         if status != errSecSuccess && status != errSecItemNotFound { log.error("keychain delete failed: \(status)") }
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 }
