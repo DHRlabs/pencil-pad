@@ -20,6 +20,23 @@ final class BoardController {
     private static let putPart = 30 * 1024   // the Mac takes frames up to 64 KB
     private static let stall = 30.0          // a picture that makes no progress for this long is given up
     private static let exportNames = ["copy": "Copy", "save": "Save", "pages": "Save all"]
+    private static let openLimit = 8.0       // the Board window has this long to open
+    private static let prepareLimit = 120.0  // and the whole run up to the request (open, pictures, replay) this long
+
+    /// The one Copy, Save or Save all in progress. It ends in success, a message saying why not, or the connection going.
+    private struct Export {
+        let id: Int
+        let what: String
+        /// Save all, as it was at the tap: every page's ops, the kept page files to delete on success, and their pictures.
+        var pages: [[[String: Any]]] = []
+        var kept: [URL] = []
+        var pictures: Set<String> = []
+        var giving = false
+        var sent = false
+        var rid = 0
+        var deadline: DispatchWorkItem?
+        var openCheck: DispatchWorkItem?
+    }
 
     struct Editing: Equatable, Hashable, Codable {
         let kind: String        // "text" or "note"
@@ -76,11 +93,12 @@ final class BoardController {
     // Export: Copy, Save and Save all wait until the Mac window is open and has been replayed into.
     @ObservationIgnored private var stateOnConn = false
     @ObservationIgnored private var replayAnswered = false
-    @ObservationIgnored private var pendingExport: (what: String, item: DispatchWorkItem)?
-    @ObservationIgnored private var pendingSave: DispatchWorkItem?
-    @ObservationIgnored private var pagesSaving: (rid: Int, kept: [URL], count: Int, item: DispatchWorkItem)?
+    @ObservationIgnored private var replaying = false
+    @ObservationIgnored private var export: Export?
+    @ObservationIgnored private var exportSeq = 0
+    @ObservationIgnored private var exportFailures = 0
     @ObservationIgnored private var pagesRid = 0
-    // Pictures: the bytes are kept on the iPad, only the ones the board or its history shows are decoded, and one loads at a time.
+    // Pictures: the bytes are kept on the iPad, only the ones on screen are decoded, and one loads at a time.
     @ObservationIgnored private var images: [String: UIImage] = [:]
     @ObservationIgnored private var failed: Set<String> = []
     @ObservationIgnored private var wanted: [String] = []
@@ -94,10 +112,9 @@ final class BoardController {
     // Giving the Mac the pictures it lacks, so any paired Mac can show and export every page.
     @ObservationIgnored private var connection = 0
     @ObservationIgnored private var onMac: Set<String> = []
-    @ObservationIgnored private var giving: Task<Bool, Never>?
+    @ObservationIgnored private var giving: Task<(ok: Bool, sent: Bool), Never>?
     @ObservationIgnored private var asking: (k: String, answer: CheckedContinuation<Bool?, Never>)?
     @ObservationIgnored private var askTimer: DispatchWorkItem?
-    @ObservationIgnored private var preparing: String?
 
     init() {
         let d = UserDefaults.standard
@@ -112,7 +129,7 @@ final class BoardController {
             for s in model.items { model.apply(["op": "end", "id": s.id]) }
         }
         model.onImageAdded = { [weak self] k in self?.want(k) }
-        for k in model.imageIds() { want(k) }
+        for k in model.shownImageIds() { want(k) }
         restoreDraft()
         pruneStored()
     }
@@ -164,7 +181,7 @@ final class BoardController {
         model.apply(o)
         if isReady(), let text = wire(o) { send(text) }
         let op = o["op"] as? String
-        if op != "pts" && op != "begin" { pruneDecoded() }
+        if op != "pts" && op != "begin" { syncDecoded() }
         if op != "pts" && op != "begin" && op != "next" { saveSoon() }
         if op != "pts" { revision += 1 }
         redraw()
@@ -217,7 +234,7 @@ final class BoardController {
         let ops = model.rebase()
         send(#"{"t":"ink","op":"reset"}"#)
         for o in ops { if let text = wire(o) { send(text) } }
-        pruneDecoded()
+        syncDecoded()
         saveSoon()
         revision += 1
         redraw()
@@ -229,32 +246,39 @@ final class BoardController {
         switch m["op"] as? String {
         case "replay":
             replayAnswered = false
-            pendingExport?.item.cancel()   // the window is open; its pictures may take a while
-            let conn = connection
+            replaying = true
+            let conn = connection, failures = exportFailures
             Task {
-                _ = await giveMac { [model] in model.shownImageIds() }
+                let given = await giveMac { [model] in model.shownImageIds() }
                 guard conn == connection, isReady() else { return }
+                replaying = false
                 sendReplay()
                 replayAnswered = true
+                if !given.ok {
+                    if export?.sent == false { failExport("A picture could not be sent to the Mac. Nothing was saved or copied") }
+                    else if failures == exportFailures { toast("A picture could not be sent to the Mac", false) }
+                } else if given.sent && export == nil && failures == exportFailures {
+                    toast("Pictures sent to the Mac", false)
+                }
                 checkExport()
             }
         case "state":
+            let wasOpen = boardOpen == true
             boardOpen = (m["open"] as? Bool) ?? false
             stateOnConn = true
+            if wasOpen, boardOpen == false, export?.sent == false { failExport("The Board window was closed on the Mac. Nothing was saved or copied") }
             checkExport()
             revision += 1
         case "pasted":
             onPasted(m)
-        case "done":
-            switch m["what"] as? String {
-            case "save":
-                pendingSave?.cancel()
-                pendingSave = nil
-                toast(m["ok"] as? Bool == true ? "Saved to Desktop: \((m["name"] as? String) ?? "PencilPad Board.png")" : (m["why"] as? String ?? "Save failed"), false)
-            case "copy":
-                toast(m["ok"] as? Bool == true ? "Copied to Mac clipboard" : (m["why"] as? String ?? "Copy failed"), false)
-            default:
-                break
+        case "done":   // only the answer to the request that is waiting counts; a late one is not news
+            guard let e = export, e.sent, e.what != "pages", m["what"] as? String == e.what else { return }
+            let ok = m["ok"] as? Bool == true
+            endExport()
+            if e.what == "save" {
+                toast(ok ? "Saved to Desktop: \((m["name"] as? String) ?? "PencilPad Board.png")" : (m["why"] as? String ?? "Save failed"), false)
+            } else {
+                toast(ok ? "Copied to Mac clipboard" : (m["why"] as? String ?? "Copy failed"), false)
             }
         default:
             break
@@ -262,17 +286,16 @@ final class BoardController {
     }
 
     func onPages(_ m: [String: Any]) {
-        guard m["op"] as? String == "done", let saving = pagesSaving, saving.rid == jint(m["rid"]) else { return }
-        saving.item.cancel()
-        pagesSaving = nil
+        guard m["op"] as? String == "done", let e = export, e.sent, e.what == "pages", e.rid == jint(m["rid"]) else { return }
+        endExport()
         if m["ok"] as? Bool != true { onMac = [] }   // ask again next time which pictures the Mac has
         guard m["ok"] as? Bool == true else { toast((m["why"] as? String) ?? "Save failed", false); return }
-        guard jint(m["n"]) == saving.count, let name = m["name"] as? String, !name.isEmpty else {
+        guard jint(m["n"]) == e.pages.count, let name = m["name"] as? String, !name.isEmpty else {
             toast("The Mac did not confirm the expected pages. Your pages are still on this iPad", false)
             return
         }
         var remaining = 0
-        for url in saving.kept {
+        for url in e.kept {   // only the pages that were kept at the tap
             do {
                 try FileManager.default.removeItem(at: url)
                 pileCount -= 1
@@ -283,7 +306,7 @@ final class BoardController {
         pileIds = nil
         pruneStored()
         revision += 1
-        let n = saving.count
+        let n = e.pages.count
         let saved = "Saved \(n) page\(n == 1 ? "" : "s") to Desktop: \(name)"
         toast(remaining == 0 ? saved : "\(saved). Some exported pages are still in the iPad’s list", false)
     }
@@ -292,23 +315,19 @@ final class BoardController {
     func macLost() {
         stateOnConn = false
         replayAnswered = false
+        replaying = false
         boardOpen = nil
         connection += 1
         onMac = []
         answer(nil)
-        if preparing != nil { toast("Connection lost during the save", false) }
-        preparing = nil
         if pasteAsked || pasting != nil { toast("Connection lost before the picture arrived", false) }
         endPaste()
         if loading?.fromMac == true { loading = nil; loadTimer?.cancel() }   // asked again on the next connection
         pumpPictures()
-        if let p = pendingExport {
-            p.item.cancel()
-            pendingExport = nil
-            toast("Connection lost before \(Self.exportNames[p.what] ?? p.what) could start", false)
+        if let e = export {
+            let name = Self.exportNames[e.what] ?? e.what
+            failExport(e.sent ? "Connection lost during \(name)" : "Connection lost before \(name) could start")
         }
-        if let s = pendingSave { s.cancel(); pendingSave = nil; toast("Connection lost during the save", false) }
-        if let p = pagesSaving { p.item.cancel(); pagesSaving = nil; toast("Connection lost during the save", false) }
         revision += 1
     }
 
@@ -319,91 +338,107 @@ final class BoardController {
     func exportBoard(_ what: String) {
         finishEditor()   // typed text belongs to the page on screen, as on the web page
         guard isReady() else { toast("Not connected to the Mac", false); return }
-        if what == "save", pendingSave != nil { return }
-        if what == "pages", pagesSaving != nil { return }
-        if let p = preparing {
-            if p != what { toast("Still sending pictures for \(Self.exportNames[p] ?? p). Try again in a moment", false) }
+        if let e = export {
+            toast("\(Self.exportNames[e.what] ?? e.what) is still in progress. Try again in a moment", false)
             return
         }
-        if let p = pendingExport {
-            if p.what != what {
-                toast("Still opening the board for \(Self.exportNames[p.what] ?? p.what). Try again in a moment", false)
+        exportSeq += 1
+        var e = Export(id: exportSeq, what: what)
+        if what == "pages" {
+            // Fixed now, at the tap: a page kept after this is in neither the export nor the pages it deletes.
+            do {
+                e.kept = try BoardStore.keptPages()
+                e.pages = try e.kept.map(BoardStore.loadPage)
+            } catch {
+                toast("Your kept pages could not be read. Nothing was saved", false)
+                return
             }
-            return
+            pileCount = e.kept.count
+            if !model.items.isEmpty { e.pages.append(model.toOps()) }
+            guard !e.pages.isEmpty else { toast("No pages to save", false); return }
+            e.pictures = Set(e.pages.joined().compactMap { $0["op"] as? String == "image" ? $0["img"] as? String : nil })
         }
-        if exportReady { sendExport(what); return }
-        waitForBoard(what)
+        export = e
+        armDeadline(Self.prepareLimit, "\(Self.exportNames[what] ?? what) took too long. Nothing was saved or copied")
+        if exportReady { checkExport(); return }
+        let id = e.id
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.export?.id == id, self.export?.sent == false, !self.replaying else { return }
+                if self.boardOpen != true || !self.replayAnswered { self.failExport("The Board window did not open on the Mac") }
+            }
+        }
+        export?.openCheck = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.openLimit, execute: item)
         toast("Opening board…", false)
         requestOpen()
     }
 
-    private func waitForBoard(_ what: String) {
+    private func armDeadline(_ seconds: Double, _ why: String) {
+        export?.deadline?.cancel()
+        guard let id = export?.id else { return }
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                if self?.asking != nil { self?.waitForBoard(what); return }   // pictures are still going to the Mac
-                self?.pendingExport = nil
-                self?.toast("The Board window did not open on the Mac", false)
+                guard self?.export?.id == id else { return }
+                self?.failExport(why)
             }
         }
-        pendingExport = (what, item)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: item)
+        export?.deadline = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
     }
 
+    private func endExport() {
+        export?.deadline?.cancel()
+        export?.openCheck?.cancel()
+        export = nil
+    }
+
+    private func failExport(_ why: String) {
+        endExport()
+        exportFailures += 1
+        toast(why, false)
+    }
+
+    /// Once the board is open and replayed: the Mac gets any picture it lacks, then the request goes.
     private func checkExport() {
-        guard let p = pendingExport, exportReady else { return }
-        p.item.cancel()
-        pendingExport = nil
-        sendExport(p.what)
-    }
-
-    /// The Mac gets any picture it lacks first, then the export goes.
-    private func sendExport(_ what: String) {
-        preparing = what
+        guard let e = export, !e.sent, !e.giving, exportReady else { return }
+        export?.giving = true
         let conn = connection
         Task {
-            let ok = await giveMac { [weak self] in
+            let given = await giveMac { [weak self] in
                 guard let self else { return [] }
-                return what == "pages" ? model.shownImageIds().union(pilePictureIds() ?? []) : model.shownImageIds()
+                return e.what == "pages" ? e.pictures : model.shownImageIds()
             }
-            guard conn == connection, preparing == what else { return }
-            preparing = nil
-            guard ok, isReady() else { toast("A picture could not be sent to the Mac. Nothing was saved or copied", false); return }
-            finishExport(what)
+            guard conn == connection, export?.id == e.id else { return }
+            export?.giving = false
+            guard given.ok, isReady() else { failExport("A picture could not be sent to the Mac. Nothing was saved or copied"); return }
+            if exportReady { sendRequest() }   // else a replay is under way, and it comes back here
         }
     }
 
-    private func finishExport(_ what: String) {
-        if what == "pages" { sendPages(); return }
-        send(#"{"t":"board","op":"\#(what)"}"#)
-        guard what == "save" else { return }
-        toast("Saving…", true)
-        let item = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                self?.pendingSave = nil
-                self?.toast("The Mac did not confirm the save", false)
-            }
+    private func sendRequest() {
+        guard var e = export else { return }
+        e.sent = true
+        // Longer than the Mac's own limit, so its answer comes first.
+        let macLimit = e.what == "pages" ? min(100, 30 + 2 * Double(e.pages.count)) : 30
+        if e.what == "pages" {
+            pagesRid = pagesRid == Int(Int32.max) ? 1 : pagesRid + 1
+            e.rid = pagesRid
         }
-        pendingSave = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: item)
+        export = e
+        armDeadline(macLimit + 10, e.what == "copy" ? "The Mac did not confirm the copy" : "The Mac did not confirm the save")
+        if e.what == "pages" {
+            toast("Saving pages…", true)
+            sendPages(e.pages, rid: e.rid)
+        } else {
+            toast(e.what == "copy" ? "Copying…" : "Saving…", true)
+            send(#"{"t":"board","op":"\#(e.what)"}"#)
+        }
     }
 
     func saveAll() { exportBoard("pages") }
 
-    private func sendPages() {
-        let kept: [URL]
-        var list: [[[String: Any]]]
-        do {
-            kept = try BoardStore.keptPages()
-            list = try kept.map(BoardStore.loadPage)
-        } catch {
-            toast("Your kept pages could not be read. Nothing was saved", false)
-            return
-        }
-        pileCount = kept.count
-        if !model.items.isEmpty { list.append(model.toOps()) }
-        guard !list.isEmpty else { toast("No pages to save", false); return }
-        pagesRid = pagesRid == Int(Int32.max) ? 1 : pagesRid + 1
-        let rid = pagesRid
+    private func sendPages(_ list: [[[String: Any]]], rid: Int) {
         func frame(_ o: [String: Any]) {
             if let data = try? JSONSerialization.data(withJSONObject: o), let text = String(data: data, encoding: .utf8) { send(text) }
         }
@@ -424,15 +459,6 @@ final class BoardController {
             flush()
         }
         frame(["t": "pages", "op": "save", "rid": rid, "n": list.count])
-        toast("Saving pages…", true)
-        let item = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                self?.pagesSaving = nil
-                self?.toast("The Mac did not confirm the save", false)
-            }
-        }
-        pagesSaving = (rid, kept, list.count, item)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: item)
     }
 
     // MARK: Next page
@@ -465,6 +491,7 @@ final class BoardController {
         send(#"{"t":"board","op":"paste"}"#)
     }
 
+    /// Gives up only after `stall` seconds with no progress; every part that arrives starts the time again.
     private func armPaste() {
         pasteTimer?.cancel()
         let item = DispatchWorkItem { [weak self] in
@@ -517,25 +544,41 @@ final class BoardController {
 
     /// One picture at a time: from the iPad's own copy, else asked for over the socket the Mac has already authenticated.
     private func pumpPictures() {
-        while loading == nil, !wanted.isEmpty {
-            let k = wanted.removeFirst()
+        guard loading == nil, !wanted.isEmpty else { return }
+        let k = wanted.removeFirst()
+        let show = pasting?.k == k || model.shownImageIds().contains(k)
+        if show && images[k] != nil { pumpPictures(); return }
+        loadSeq += 1
+        let id = loadSeq
+        loading = (k, id, false, 0, Data())
+        BoardStore.pictureQueue.async { [weak self] in
             let kept = BoardStore.hasPicture(k)
-            if kept && (images[k] != nil || (pasting?.k != k && !model.imageIds().contains(k))) { continue }
-            if !kept && !isReady() { continue }   // asked again on the next connection
-            loadSeq += 1
-            loading = (k, loadSeq, !kept, 0, Data())
-            if kept {
-                decode(nil, k, loadSeq)
-            } else {
-                armLoad(loadSeq)
-                send(#"{"t":"img","k":"\#(k)"}"#)
+            let image = kept && show ? BoardStore.loadPicture(k).flatMap { UIImage(data: $0)?.preparingForDisplay() } : nil
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if kept { self.pictureDone(id, image, ok: image != nil || !show) } else { self.askMac(id, k) }
+                }
             }
         }
     }
 
+    /// The iPad has no copy of `k`.
+    private func askMac(_ id: Int, _ k: String) {
+        guard loading?.id == id else { return }
+        guard isReady() else {   // asked again on the next connection
+            loading = nil
+            pumpPictures()
+            return
+        }
+        loading = (k, id, true, 0, Data())
+        armLoad(id)
+        send(#"{"t":"img","k":"\#(k)"}"#)
+    }
+
     private func armLoad(_ id: Int) {
         loadTimer?.cancel()
-        let item = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.pictureDone(id, nil, nil) } }
+        let item = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.pictureDone(id, nil, ok: false) } }
         loadTimer = item
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.stall, execute: item)
     }
@@ -550,46 +593,47 @@ final class BoardController {
         }
         guard var got = loading, got.fromMac, got.k == k else { return }
         guard let n = jint(m["n"]), (1...Self.imagePartsMax).contains(n), jint(m["i"]) == got.next, got.next < n,
-              let part = (m["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { pictureDone(got.id, nil, nil); return }
+              let part = (m["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { pictureDone(got.id, nil, ok: false); return }
         got.data.append(part)
         got.next += 1
         loading = got
+        if pasting != nil { armPaste() }
         if got.next < n { armLoad(got.id); return }
         loadTimer?.cancel()
         decode(got.data, k, got.id)
     }
 
-    /// `fresh`: bytes just received; nil reads the iPad's copy.
-    private func decode(_ fresh: Data?, _ k: String, _ id: Int) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let image = (fresh ?? BoardStore.loadPicture(k)).flatMap { UIImage(data: $0)?.preparingForDisplay() }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.pictureDone(id, image, fresh) } }
+    /// Bytes just received from the Mac: decoded, then kept on the iPad.
+    private func decode(_ fresh: Data, _ k: String, _ id: Int) {
+        BoardStore.pictureQueue.async { [weak self] in
+            var image = UIImage(data: fresh)?.preparingForDisplay()
+            if image != nil { do { try BoardStore.savePicture(k, fresh) } catch { image = nil } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.pictureDone(id, image, ok: image != nil) } }
         }
     }
 
-    /// A result for an earlier connection or request is dropped.
-    private func pictureDone(_ id: Int, _ image: UIImage?, _ fresh: Data?) {
+    /// A result for an earlier connection or request is dropped. The decoded picture is held only if it is on screen.
+    private func pictureDone(_ id: Int, _ image: UIImage?, ok: Bool) {
         guard let k = loading?.k, loading?.id == id else { return }
         loading = nil
         loadTimer?.cancel()
-        var ok = image != nil
-        if ok, let fresh {
-            do { try BoardStore.savePicture(k, fresh) } catch { ok = false }
-        }
         if !ok {
             failed.insert(k)
             log.notice("image \(k, privacy: .public): not loaded")
         }
         if let p = pasting, p.k == k {
-            endPaste()
-            if ok {
+            if ok, let image {
+                endPaste()
                 images[k] = image
                 placeImage(k, p.w, p.h)
+            } else if ok {   // read before the paste asked for it to be shown
+                wanted.insert(k, at: 0)
             } else {
+                endPaste()
                 toast("The picture could not be kept on this iPad", false)
             }
-        } else if ok && model.imageIds().contains(k) {
-            images[k] = image
+        } else if ok && model.shownImageIds().contains(k) {
+            if let image { images[k] = image } else { wanted.insert(k, at: 0) }   // it came back while it was being read
         }
         model.touch()
         redraw()
@@ -602,11 +646,12 @@ final class BoardController {
         for k in model.imageIds() { want(k) }
     }
 
-    /// Lets go of decoded pictures that are neither on the board nor in its undo history.
-    private func pruneDecoded() {
-        guard !images.isEmpty else { return }
-        let keep = model.imageIds()
-        images = images.filter { keep.contains($0.key) }
+    /// Holds decoded pictures for what is on screen now, and nothing else. Undo, Redo and history keep only the id; a picture
+    /// that comes back is read again from the iPad's copy.
+    private func syncDecoded() {
+        let shown = model.shownImageIds()
+        images = images.filter { shown.contains($0.key) }
+        for k in shown where images[k] == nil { want(k) }
     }
 
     /// The pictures the kept pages show. nil: a page could not be read.
@@ -617,39 +662,39 @@ final class BoardController {
 
     /// Deletes stored pictures that no kept page, board item or undo step references.
     private func pruneStored() {
-        let stored = BoardStore.pictureIds()
-        guard !stored.isEmpty, let pile = pilePictureIds() else { return }
-        var keep = model.imageIds().union(pile)
+        guard let pile = pilePictureIds() else { return }
+        var keep = model.imageIds().union(pile).union(export?.pictures ?? [])
         if let p = pasting { keep.insert(p.k) }
-        for k in stored.subtracting(keep) { BoardStore.removePicture(k) }
+        if let l = loading { keep.insert(l.k) }
+        BoardStore.pictureQueue.async { [keep] in BoardStore.removePictures(keeping: keep) }
     }
 
     // MARK: Pictures the Mac lacks
 
-    /// Gives the Mac each of `ids` it does not have, one at a time. `ids` is read again until nothing new is in it. False: the
-    /// connection or the Mac failed. A picture the iPad has no copy of is left for the Mac's export to report.
-    private func giveMac(_ ids: @escaping () -> Set<String>) async -> Bool {
+    /// Gives the Mac each of `ids` it does not have, one at a time. `ids` is read again until nothing new is in it. `ok` false:
+    /// the connection or the Mac failed; `sent`: at least one picture went. A picture the iPad has no copy of is left for the
+    /// Mac's export to report.
+    private func giveMac(_ ids: @escaping () -> Set<String>) async -> (ok: Bool, sent: Bool) {
         let before = giving, conn = connection
-        let task = Task { () -> Bool in
+        let task = Task { () -> (ok: Bool, sent: Bool) in
             _ = await before?.value
             var tried = Set<String>()
-            var sent = false, ok = false
-            defer { if sent && conn == connection { toast(ok ? "Pictures sent to the Mac" : "A picture could not be sent to the Mac", false) } }
+            var sent = false
             while conn == connection {
-                guard let k = ids().subtracting(onMac).subtracting(tried).first else { ok = true; return true }
+                guard let k = ids().subtracting(onMac).subtracting(tried).first else { return (true, sent) }
                 tried.insert(k)
-                guard BoardStore.hasPicture(k) else { continue }
+                guard await BoardStore.offMain({ BoardStore.hasPicture(k) }) else { continue }
                 var has = await ask(k) { self.send(#"{"t":"img","op":"check","k":"\#(k)"}"#) }
                 if has == false && conn == connection {
-                    guard let data = BoardStore.loadPicture(k) else { return false }
+                    guard let data = await BoardStore.offMain({ BoardStore.loadPicture(k) }) else { return (false, sent) }
                     toast("Sending pictures…", true)
                     sent = true
                     has = await ask(k) { Task { await self.put(k, data) } }
                 }
-                guard has == true, conn == connection else { return false }
+                guard has == true, conn == connection else { return (false, sent) }
                 onMac.insert(k)
             }
-            return false
+            return (false, sent)
         }
         giving = task
         return await task.value

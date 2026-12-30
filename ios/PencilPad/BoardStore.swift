@@ -82,6 +82,13 @@ enum BoardStore {
 
     // MARK: Pictures
 
+    /// Every picture read, write and delete runs here, in order, off the main actor.
+    static let pictureQueue = DispatchQueue(label: "pencilpad.pictures", qos: .userInitiated)
+
+    static func offMain<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { c in pictureQueue.async { c.resume(returning: work()) } }
+    }
+
     /// `^[0-9a-f]{12}$`, so an id is always a safe file name.
     static func isPictureId(_ k: String) -> Bool {
         k.utf8.count == 12 && k.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
@@ -103,7 +110,9 @@ enum BoardStore {
         return Set(names.map { ($0 as NSString).deletingPathExtension }.filter(isPictureId))
     }
 
-    static func removePicture(_ k: String) { if isPictureId(k) { try? FileManager.default.removeItem(at: pictureFile(k)) } }
+    static func removePictures(keeping keep: Set<String>) {
+        for k in pictureIds().subtracting(keep) { try? FileManager.default.removeItem(at: pictureFile(k)) }
+    }
 
     /// The pictures the kept pages show. Throws if a page cannot be read.
     static func keptPictureIds() throws -> Set<String> {
