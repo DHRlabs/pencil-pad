@@ -11,33 +11,35 @@ final class Pen {
     /// Click count for the current press (2 = double, 3 = triple); its drags and up carry the same value.
     private var clickState: Int64 = 1
     /// Previous press, in the page's 0...1 coordinates on its target, for double-click detection.
-    private var lastDown: (time: TimeInterval, page: CGPoint, target: Target, button: CGMouseButton)?
+    private var lastDown: (time: DispatchTime, page: CGPoint, target: Target, button: CGMouseButton)?
 
     func hover(_ at: CGPoint) {
-        // A move with no button down stays a plain move; a hover while held means the lift was lost.
-        if held != nil { release(reason: "hover arrived while button held") }
         post(.mouseMoved, at: at, button: .left, pressure: 0, tilt: (0, 0))
     }
 
     /// `region` is the part of the target the iPad shows (0...1 of it, the whole target when not zoomed).
-    func down(_ at: CGPoint, page: CGPoint, target: Target, region: CGRect, pressure: Double, tilt: (Double, Double), right: Bool) {
+    func down(_ at: CGPoint, page: CGPoint, target: Target, region: CGRect, pressure: Double, tilt: (Double, Double),
+              right: Bool, arrived: DispatchTime, before deadline: DispatchTime?) -> Bool {
         if held != nil { release(reason: "down arrived while button held") }
         let button: CGMouseButton = right ? .right : .left
-        let now = ProcessInfo.processInfo.systemUptime
         // Distance in Mac points so it is the same in every direction, whatever the target's aspect ratio. The reach
         // is a fraction of what the iPad shows, in points too, so zooming in shrinks it with the finger-sized steps.
         let w = target.rect.width, h = target.rect.height
         let shown = max(w * region.width, h * region.height)
+        let clicks: Int64
         if let prev = lastDown, prev.button == button, prev.target == target,
-           now - prev.time <= NSEvent.doubleClickInterval,
+           arrived >= prev.time, arrived <= prev.time + NSEvent.doubleClickInterval,
            hypot((page.x - prev.page.x) * w, (page.y - prev.page.y) * h) <= 0.004 * shown {
-            clickState += 1
+            clicks = clickState + 1
         } else {
-            clickState = 1
+            clicks = 1
         }
-        lastDown = (now, page, target, button)
+        guard post(right ? .rightMouseDown : .leftMouseDown, at: at, button: button, pressure: pressure, tilt: tilt,
+                   clicks: clicks, before: deadline) else { return false }
+        clickState = clicks
+        lastDown = (arrived, page, target, button)
         held = button
-        post(right ? .rightMouseDown : .leftMouseDown, at: at, button: button, pressure: pressure, tilt: tilt)
+        return true
     }
 
     func move(_ at: CGPoint, pressure: Double, tilt: (Double, Double)) {
@@ -87,13 +89,16 @@ final class Pen {
         log.debug("key \(name, privacy: .public)")
     }
 
-    private func post(_ type: CGEventType, at: CGPoint, button: CGMouseButton, pressure: Double, tilt: (Double, Double)) {
+    @discardableResult
+    private func post(_ type: CGEventType, at: CGPoint, button: CGMouseButton, pressure: Double, tilt: (Double, Double),
+                      clicks: Int64? = nil, before deadline: DispatchTime? = nil) -> Bool {
         guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: button) else {
             log.error("could not create event type \(type.rawValue)")
-            return
+            return false
         }
+        let count = clicks ?? clickState
         if type != .mouseMoved {
-            event.setIntegerValueField(.mouseEventClickState, value: clickState)
+            event.setIntegerValueField(.mouseEventClickState, value: count)
         }
         let pressure = pressure.isFinite ? min(max(pressure, 0), 1) : 0
         event.setIntegerValueField(.mouseEventSubtype, value: Int64(CGEventMouseSubtype.tabletPoint.rawValue))
@@ -101,10 +106,12 @@ final class Pen {
         event.setDoubleValueField(.tabletEventPointPressure, value: pressure)
         event.setDoubleValueField(.tabletEventTiltX, value: min(max(tilt.0 / 90, -1), 1))
         event.setDoubleValueField(.tabletEventTiltY, value: min(max(tilt.1 / 90, -1), 1))
+        if let deadline, DispatchTime.now() >= deadline { return false }
         event.post(tap: .cghidEventTap)
         last = at
         noteFirstPost("mouse type \(type.rawValue)")
-        log.debug("posted \(type.rawValue) at \(NSStringFromPoint(at), privacy: .public) p \(pressure) clicks \(type == .mouseMoved ? 0 : self.clickState)")
+        log.debug("posted \(type.rawValue) at \(NSStringFromPoint(at), privacy: .public) p \(pressure) clicks \(type == .mouseMoved ? 0 : count)")
+        return true
     }
 
     private func noteFirstPost(_ what: String) {

@@ -406,6 +406,9 @@ function onMessage(data) {
       setTarget(m.target);
       if (m.why) toast(m.why);
       break;
+    case 'toast':
+      if (m.why) toast(m.why);
+      break;
     case 'windows':
       showWindows(m.list);
       break;
