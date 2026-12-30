@@ -720,6 +720,7 @@ final class Session {
             region = CGRect(x: 0, y: 0, width: 1, height: 1)
             if zoomLevel != 1 { zoomLevel = 1 }
             surface?.areaChanged()
+            if board.editing != nil { tick += 1 }   // the editor sits on the board
             queueRegion()
             return
         }

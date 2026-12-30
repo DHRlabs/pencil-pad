@@ -11,6 +11,8 @@ enum BoardStore {
     private static var pagesFolder: URL { folder.appendingPathComponent("pages", isDirectory: true) }
     private static var boardFile: URL { folder.appendingPathComponent("board.json") }
 
+    private static var draftFile: URL { folder.appendingPathComponent("draft.json") }
+
     private static func ensure(_ url: URL) throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
@@ -62,4 +64,15 @@ enum BoardStore {
         try JSONSerialization.data(withJSONObject: ops).write(to: url, options: .atomic)
         return pages.count + 1
     }
+
+    static func loadDraft<T: Decodable>() -> T? {
+        (try? Data(contentsOf: draftFile)).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    }
+
+    static func saveDraft(_ draft: some Encodable) throws {
+        try ensure(folder)
+        try JSONEncoder().encode(draft).write(to: draftFile, options: .atomic)
+    }
+
+    static func removeDraft() { try? FileManager.default.removeItem(at: draftFile) }
 }

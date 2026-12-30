@@ -447,7 +447,8 @@ private struct EditorView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        GeometryReader { g in
+        let _ = s.tick
+        return GeometryReader { g in
             let a = s.area
             let note = e.kind == "note"
             let left = a.minX + e.x * a.width, top = a.minY + e.y * a.height

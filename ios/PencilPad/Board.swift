@@ -19,7 +19,7 @@ final class BoardController {
     private static let imagePartsMax = 256   // of 384 KB each, well past the biggest picture the Mac stores
     private static let exportNames = ["copy": "Copy", "save": "Save", "pages": "Save all"]
 
-    struct Editing: Equatable, Hashable {
+    struct Editing: Equatable, Hashable, Codable {
         let kind: String        // "text" or "note"
         let x: Double, y: Double, w: Double, h: Double
         let size: Double
@@ -95,6 +95,7 @@ final class BoardController {
         }
         model.onImageAdded = { [weak self] k in self?.loadImage(k) }
         for k in model.imageIds() { loadImage(k) }
+        restoreDraft()
     }
 
     func image(_ id: String) -> UIImage? { images[id] }
@@ -156,8 +157,23 @@ final class BoardController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
     }
 
-    /// Writes what is still waiting for the save timer, as the web page does when it is hidden.
-    func flushSave() { if saveItem != nil || saveDeferred { saveNow() } }
+    /// Writes what is still waiting for the save timer, as the web page does when it is hidden, and any text still being typed.
+    func flushSave() {
+        if saveItem != nil || saveDeferred { saveNow() }
+        guard let e = editing else { return }
+        do { try BoardStore.saveDraft(Draft(editing: e, text: draft)) } catch { log.error("draft not saved: \(error.localizedDescription, privacy: .public)") }
+    }
+
+    struct Draft: Codable {
+        let editing: Editing
+        let text: String
+    }
+
+    private func restoreDraft() {
+        guard let saved: Draft = BoardStore.loadDraft() else { return }
+        editing = saved.editing
+        draft = saved.text
+    }
 
     func saveNow() {
         saveItem?.cancel()
@@ -563,6 +579,7 @@ final class BoardController {
         guard let e = editing else { return }
         editing = nil
         draft = ""
+        BoardStore.removeDraft()
         onEditing()
         let t = text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
         guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }   // empty text cancels
@@ -579,6 +596,7 @@ final class BoardController {
         guard editing != nil else { return }
         editing = nil
         draft = ""
+        BoardStore.removeDraft()
         onEditing()
     }
 
