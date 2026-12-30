@@ -1,7 +1,40 @@
 import AppKit
+import CryptoKit
 import Foundation
 import ImageIO
 import Network
+
+/// One export for one client. Its deadline passing and its client going both stop it before it reaches the Desktop or the clipboard.
+final class ExportJob: @unchecked Sendable {
+    private let lock = NSLock()
+    private let deadline: DispatchTime
+    private var ended = false
+    private var committed = false
+    @MainActor var task: Task<Void, Never>?
+    @MainActor var timer: DispatchWorkItem?
+
+    init(seconds: Int) { deadline = .now() + .seconds(seconds) }
+
+    /// Still wanted and on time. Asked before each step of the work.
+    var inTime: Bool { lock.withLock { !ended && (committed || DispatchTime.now() < deadline) } }
+
+    /// Claims delivery before changing the clipboard or moving a file. The work then finishes and answers.
+    func commit() -> Bool {
+        lock.withLock {
+            committed = !ended && DispatchTime.now() < deadline
+            return committed
+        }
+    }
+
+    /// The deadline, or the client going. False once delivery has begun.
+    func end() -> Bool {
+        lock.withLock {
+            guard !ended, !committed else { return false }
+            ended = true
+            return true
+        }
+    }
+}
 
 @MainActor
 final class Client {
@@ -13,8 +46,18 @@ final class Client {
     var lastFrame = ProcessInfo.processInfo.systemUptime
     /// The Board window's `pageLoads` when this connection was last asked to replay (-1: never).
     var boardReplayed = -1
+    /// What this connection must prove it can sign: 32 random bytes, sent in a `challenge` as soon as the socket opens.
+    let nonce = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
+    var challenged = false
     /// The target choice whose marks this connection was last sent whole (nil: none yet).
     var annotSynced: Int?
+    /// Pictures asked for and not yet sent, oldest first: one goes out at a time.
+    var pictures: [String] = []
+    var sendingPictures = false
+    /// The picture this connection is giving the Mac, part by part.
+    var upload: (k: String, n: Int, next: Int, data: Data)?
+    /// Exports asked for and not yet answered.
+    var jobs: [ExportJob] = []
     /// Version of the page's wire protocol, from its hello: 2 tags what it asks to see (`rev`) and expects tagged frames; a page whose
     /// hello has no `v` (main's) gets main's frames and has its `rev` ignored.
     var version = 1
@@ -31,6 +74,7 @@ final class Client {
 @MainActor
 final class SocketServer {
     nonisolated static let port: NWEndpoint.Port = NWEndpoint.Port(rawValue: HTTPServer.port.rawValue + 1)!
+    nonisolated static let serviceType = "_pencilpad._tcp"
     /// Silence that releases a held button.
     static let silenceLimit: TimeInterval = 2
     /// Time allowed to send a valid hello, and silence that closes a logged-in client.
@@ -147,12 +191,25 @@ final class SocketServer {
         tcp.noDelay = true  // small input and ping frames go out at once
         let params = NWParameters(tls: nil, tcp: tcp)
         params.allowLocalEndpointReuse = true
+        // Apple's direct link (AWDL) too, so a native iPad app reaches this socket with no shared Wi-Fi network.
+        params.includePeerToPeer = true
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         ws.maximumMessageSize = 64 * 1024
         params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
         do {
             let listener = try NWListener(using: params, on: Self.port)
+            // Bonjour: the native iPad app finds this Mac by service type. No name means the Mac's computer name;
+            // PENCILPAD_SERVICE_NAME overrides it so a test copy cannot be mistaken for the real one.
+            let serviceName = ProcessInfo.processInfo.environment["PENCILPAD_SERVICE_NAME"].flatMap { $0.isEmpty ? nil : $0 }
+            listener.service = NWListener.Service(name: serviceName, type: Self.serviceType)
+            listener.serviceRegistrationUpdateHandler = { change in
+                switch change {
+                case .add(let endpoint): log.notice("bonjour: advertising \(String(describing: endpoint), privacy: .public)")
+                case .remove(let endpoint): log.notice("bonjour: withdrew \(String(describing: endpoint), privacy: .public)")
+                @unknown default: break
+                }
+            }
             listener.stateUpdateHandler = { state in
                 switch state {
                 case .ready: log.notice("socket listening on port \(Self.port.rawValue)")
@@ -319,10 +376,8 @@ final class SocketServer {
             send(c, ["t": "board", "op": "state", "open": false])
         case "bg":
             board.apply(msg)
-        case "copy":
-            exportBoard(c, what: "copy")
-        case "save":
-            exportBoard(c, what: "save")
+        case "copy", "save":
+            exportBoard(c, what: msg["op"] as? String ?? "", rid: msg["rid"] ?? NSNull())
         case "paste":
             pasteImage(c)
         default:
@@ -347,73 +402,184 @@ final class SocketServer {
         }
     }
 
+    // MARK: Pictures (the native iPad app, over this authenticated socket)
+
+    /// `img` with no op asks for a stored picture; `check` asks whether the Mac has one; `put` gives it one it lacks.
+    private func handleImage(_ c: Client, _ msg: [String: Any]) {
+        guard let k = msg["k"] as? String, BoardImages.isValid(k) else { return }
+        switch msg["op"] as? String {
+        case nil:
+            guard c.pictures.count < 256, !c.pictures.contains(k) else { return }
+            c.pictures.append(k)
+            sendPictures(c)
+        case "check":
+            send(c, ["t": "img", "op": "have", "k": k, "ok": BoardImages.has(k), "rid": msg["rid"] ?? NSNull()])
+        case "put":
+            takePicture(c, k, msg)
+        default:
+            break
+        }
+    }
+
+    /// Base64 parts, each sent after the one before has gone. No parts: there is no such picture.
+    private func sendPictures(_ c: Client) {
+        guard !c.sendingPictures else { return }
+        c.sendingPictures = true
+        Task {
+            while c === active, !c.pictures.isEmpty {
+                let k = c.pictures.removeFirst()
+                guard let data = await Task.detached(operation: { BoardImages.data(k) }).value, !data.isEmpty else {
+                    send(c, ["t": "img", "k": k])
+                    continue
+                }
+                let size = 384 * 1024, n = (data.count + size - 1) / size
+                for i in 0..<n where c === active {
+                    let part = data.subdata(in: i * size..<min((i + 1) * size, data.count)).base64EncodedString()
+                    await withCheckedContinuation { done in
+                        write(c.conn, ["t": "img", "k": k, "i": i, "n": n, "data": part]) { done.resume() }
+                    }
+                }
+            }
+            c.sendingPictures = false
+        }
+    }
+
+    /// Parts in order, bounded; anything else drops the upload. The last one stores the picture and is answered.
+    private func takePicture(_ c: Client, _ k: String, _ msg: [String: Any]) {
+        func refuse() {
+            c.upload = nil
+            send(c, ["t": "img", "op": "have", "k": k, "ok": false, "rid": msg["rid"] ?? NSNull()])
+        }
+        guard let n = Self.integer(msg["n"], in: 1...4096), let i = Self.integer(msg["i"], in: 0...(n - 1)),
+              let part = (msg["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return refuse() }
+        if i == 0 { c.upload = (k, n, 0, Data()) }
+        guard c.upload?.k == k, c.upload?.n == n, c.upload?.next == i,
+              (c.upload?.data.count ?? 0) + part.count <= BoardImages.byteLimit else { return refuse() }
+        c.upload?.next += 1
+        c.upload?.data.append(part)
+        guard i == n - 1, let data = c.upload?.data else { return }
+        c.upload = nil
+        Task {
+            let ok = await Task.detached { BoardImages.keep(data, as: k) }.value
+            log.notice("board picture \(k, privacy: .public) from the iPad: \(ok ? "stored" : "refused", privacy: .public), \(data.count) bytes")
+            if ok { board.apply(["t": "picture", "k": k]) }  // the window may remember that it could not load it
+            send(c, ["t": "img", "op": "have", "k": k, "ok": ok, "rid": msg["rid"] ?? NSNull()])
+        }
+    }
+
     /// Every ink message goes to the window unchanged; it applies exactly what the iPad applied.
     private func forwardInk(_ msg: [String: Any]) {
         log.debug("board: forwarding ink \(msg["op"] as? String ?? "", privacy: .public)")
         board.apply(msg)
     }
 
-    /// Renders the board and copies it or saves it, then reports done to the iPad. A window page that is
+    /// Renders the board and copies it or saves it, then reports done with the request's `rid`. A window page that is
     /// not up, or has not had its reset since it loaded, fails at once; the iPad page opens the window and
     /// answers the replay before exporting.
-    private func exportBoard(_ c: Client, what: String) {
+    private func exportBoard(_ c: Client, what: String, rid: Any) {
+        let reply: [String: Any] = ["t": "board", "op": "done", "what": what, "rid": rid, "ok": false, "name": ""]
         guard board.loaded, board.ready else {
             let why = board.loaded ? "the window page has not had its reset yet" : "the window page is not loaded"
             log.notice("board \(what, privacy: .public): failed, \(why, privacy: .public)")
-            send(c, ["t": "board", "op": "done", "what": what, "ok": false, "name": ""])
+            send(c, reply)
             return
         }
-        Task {
-            var ok = false
-            var name = ""
-            var bytes = 0
-            var why: String?
+        let tooLong = what == "copy" ? "The Mac took too long. The copy did not finish" : "The Mac took too long. Nothing was saved"
+        start(c, reply, seconds: Self.exportLimit, tooLong: tooLong) { [board] job in
             do {
                 let data = try await board.png()
-                bytes = data.count
                 if what == "save" {
-                    // The first write to the Desktop can sit behind a permission prompt.
-                    name = try await Task.detached { try Self.saveToDesktop(data) }.value
-                    ok = true
-                } else {
-                    NSPasteboard.general.clearContents()
-                    ok = NSPasteboard.general.setData(data, forType: .png)
+                    let name = try await Task.detached {
+                        try Self.saveToDesktop(kind: "Board", suffix: ".png", job: job) { try data.write(to: $0) }
+                    }.value
+                    log.notice("board save: \(name, privacy: .public), \(data.count) bytes")
+                    return ["ok": true, "name": name]
                 }
+                let ok = await withCheckedContinuation { continuation in
+                    Self.clipboardWrites.async {
+                        let clipboard = NSPasteboard.general
+                        guard job.commit() else { continuation.resume(returning: false); return }
+                        clipboard.clearContents()
+                        continuation.resume(returning: clipboard.setData(data, forType: .png))
+                    }
+                }
+                log.notice("board copy: \(ok ? "ok" : "failed", privacy: .public), \(data.count) bytes")
+                return ["ok": ok]
             } catch BoardWindow.RenderError.missingPicture {
-                why = "A pasted picture could not be read"
+                return ["why": "A pasted picture could not be read"]
             } catch {
                 log.error("board \(what, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                return [:]
             }
-            log.notice("board \(what, privacy: .public): \(ok ? "ok" : "failed", privacy: .public), \(bytes) bytes")
-            var reply: [String: Any] = ["t": "board", "op": "done", "what": what, "ok": ok, "name": name]
-            reply["why"] = why
-            send(c, reply)
         }
+    }
+
+    /// The most the Mac spends on a Copy or Save.
+    private static let exportLimit = 30
+    private static let clipboardWrites = DispatchQueue(label: "PencilPad clipboard writes")
+    nonisolated private static let desktopMoves = NSLock()
+
+    /// Runs one export and answers it once: with what `work` returns, or with `tooLong` when its time is up. Running out of
+    /// time does nothing else. A client that goes takes its exports with it.
+    private func start(_ c: Client, _ reply: [String: Any], seconds: Int, tooLong: String,
+                       work: @escaping @MainActor (ExportJob) async -> [String: Any]) {
+        let job = ExportJob(seconds: seconds)
+        c.jobs.append(job)
+        @MainActor func answer(_ result: [String: Any]) {
+            guard let i = c.jobs.firstIndex(where: { $0 === job }) else { return }
+            job.timer?.cancel()
+            job.timer = nil
+            c.jobs.remove(at: i)
+            send(c, reply.merging(result) { $1 })
+        }
+        let late: [String: Any] = ["ok": false, "why": tooLong]
+        job.task = Task {
+            let result = await work(job)
+            answer(job.inTime ? result : late)
+        }
+        let timer = DispatchWorkItem {
+            MainActor.assumeIsolated {
+                guard job.end() else { return }
+                job.task?.cancel()
+                log.notice("export: failed, deadline")
+                answer(late)
+            }
+        }
+        job.timer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds), execute: timer)
     }
 
     /// "PencilPad <kind> <yyyy-MM-dd at HH.mm.ss>" in local time: what Desktop saves are named, before any extension.
-    nonisolated static func desktopStem(_ kind: String) -> String {
+    nonisolated private static func desktopStem(_ kind: String, date: Date) -> String {
         let clock = DateFormatter()
         clock.locale = Locale(identifier: "en_US_POSIX")  // the format is part of the name, not the locale
         clock.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        return "PencilPad \(kind) \(clock.string(from: Date()))"
+        return "PencilPad \(kind) \(clock.string(from: date))"
     }
 
-    /// Writes the PNG to the Desktop as "PencilPad <kind> <yyyy-MM-dd at HH.mm.ss>.png" in local time and
-    /// returns the file name. A name that is taken (two saves in one second) gets " 2", " 3" before the
-    /// extension; the write itself refuses to overwrite, so concurrent saves cannot collide.
-    nonisolated static func saveToDesktop(_ data: Data, kind: String = "Board") throws -> String {
-        let stem = desktopStem(kind)
-        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
-        var n = 1
-        while true {
-            let name = n == 1 ? "\(stem).png" : "\(stem) \(n).png"
-            do {
-                try data.write(to: desktop.appendingPathComponent(name), options: .withoutOverwriting)
-                return name
-            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+    /// `build` makes a file or folder in a private temporary folder, which is then moved to the Desktop in one step, as
+    /// "PencilPad <kind> <time><suffix>"; a taken name gets " 2", " 3". Returns that name. Nothing on the Desktop is ever
+    /// deleted or overwritten, and a `job` out of time moves nothing.
+    nonisolated static func saveToDesktop(kind: String, suffix: String, date: Date = Date(), job: ExportJob? = nil,
+                                         build: (URL) throws -> Void) throws -> String {
+        let files = FileManager.default
+        let desktop = files.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+        let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: desktop, create: true)
+        defer { try? files.removeItem(at: staging) }
+        let item = staging.appendingPathComponent("item")
+        try build(item)
+        _ = try files.contentsOfDirectory(atPath: desktop.path)  // resolve Desktop permission before claiming delivery
+        let stem = desktopStem(kind, date: date)
+        return try desktopMoves.withLock {
+            var n = 1
+            var destination = desktop.appendingPathComponent(stem + suffix)
+            while files.fileExists(atPath: destination.path) {
                 n += 1
+                destination = desktop.appendingPathComponent("\(stem) \(n)" + suffix)
             }
+            guard job?.commit() ?? true else { throw CancellationError() }
+            try files.moveItem(at: item, to: destination)
+            return destination.lastPathComponent
         }
     }
 
@@ -439,38 +605,31 @@ final class SocketServer {
                 done(["ok": false, "why": "The pages did not all reach the Mac; nothing was saved"])
                 return
             }
-            // The save was heard whole (every page, the count, this request). It only writes if this connection is still the one
-            // that asked when the pages are drawn: a dropped or replaced iPad never gets a folder it did not hear about.
-            let asker = c.id
-            func stillAsked() -> Bool { !c.ended && active?.id == asker }
-            Task {
-                guard board.loaded else {
-                    done(["ok": false, "why": "The Board window is not ready; nothing was saved"])
-                    return
-                }
+            // The save was heard whole (every page, the count, this request).
+            let reply: [String: Any] = ["t": "pages", "op": "done", "rid": rid, "ok": false]
+            start(c, reply, seconds: min(100, Self.exportLimit + 2 * n), tooLong: "The Mac took too long. Nothing was saved") { [board] job in
+                guard board.loaded else { return ["why": "The Board window is not ready; nothing was saved"] }
                 var pngs: [Data] = []
                 for i in 0..<n {
+                    guard job.inTime else { return [:] }
                     do {
                         pngs.append(try await board.png(of: saving.pages[i] ?? []))
                     } catch BoardWindow.RenderError.missingPicture {
-                        done(["ok": false, "why": "A pasted picture on page \(i + 1) could not be read; nothing was saved"])
-                        return
+                        return ["why": "A pasted picture on page \(i + 1) could not be read; nothing was saved"]
                     } catch {
-                        done(["ok": false, "why": "Page \(i + 1) could not be drawn; nothing was saved"])
-                        return
-                    }
-                    guard stillAsked() else {
-                        log.notice("pages save: client \(asker) is gone; nothing written")
-                        return
+                        return ["why": "Page \(i + 1) could not be drawn; nothing was saved"]
                     }
                 }
                 do {
-                    let name = try await Task.detached { try Self.savePagesToDesktop(pngs) }.value
+                    let drawn = pngs
+                    let name = try await Task.detached {
+                        try Self.saveToDesktop(kind: "Pages", suffix: "", job: job) { try Self.writePages(drawn, to: $0) }
+                    }.value
                     log.notice("pages save: \(n) pages to \(name, privacy: .public)")
-                    done(["ok": true, "name": name, "n": n])
+                    return ["ok": true, "name": name, "n": n]
                 } catch {
                     log.error("pages save failed: \(error.localizedDescription, privacy: .public)")
-                    done(["ok": false, "why": "Could not write to the Desktop (\(error.localizedDescription)); nothing was saved"])
+                    return ["why": "Could not write to the Desktop (\(error.localizedDescription)); nothing was saved"]
                 }
             }
         default:
@@ -478,36 +637,15 @@ final class SocketServer {
         }
     }
 
-    /// Writes `Page 01.png`, `Page 02.png`, ... and `Pages.pdf` (one page each, in order) into a new Desktop folder named
-    /// "PencilPad Pages <yyyy-MM-dd at HH.mm.ss>" and returns its name. A failed write removes the folder.
-    nonisolated static func savePagesToDesktop(_ pngs: [Data]) throws -> String {
-        let stem = desktopStem("Pages")
-        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
-        var n = 1
-        var name = stem
-        var folder = desktop.appendingPathComponent(name, isDirectory: true)
-        while true {
-            do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-                break
-            } catch let error as CocoaError where error.code == .fileWriteFileExists {
-                n += 1
-                name = "\(stem) \(n)"
-                folder = desktop.appendingPathComponent(name, isDirectory: true)
-            }
+    /// Makes `folder` with `Page 01.png`, `Page 02.png`, ... and `Pages.pdf` (one page each, in order).
+    nonisolated private static func writePages(_ pngs: [Data], to folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let width = max(2, String(pngs.count).count)
+        for (i, data) in pngs.enumerated() {
+            let page = String(repeating: "0", count: width - String(i + 1).count) + String(i + 1)
+            try data.write(to: folder.appendingPathComponent("Page \(page).png"))
         }
-        do {
-            let width = max(2, String(pngs.count).count)
-            for (i, data) in pngs.enumerated() {
-                let page = String(repeating: "0", count: width - String(i + 1).count) + String(i + 1)
-                try data.write(to: folder.appendingPathComponent("Page \(page).png"), options: .withoutOverwriting)
-            }
-            try pdf(of: pngs).write(to: folder.appendingPathComponent("Pages.pdf"), options: .withoutOverwriting)
-        } catch {
-            try? FileManager.default.removeItem(at: folder)
-            throw error
-        }
-        return name
+        try pdf(of: pngs).write(to: folder.appendingPathComponent("Pages.pdf"))
     }
 
     /// One 16:9 PDF page per PNG, in order.
@@ -536,6 +674,7 @@ final class SocketServer {
         conn.stateUpdateHandler = { [weak self] state in
             MainActor.assumeIsolated {
                 switch state {
+                case .ready: self?.sendChallenge(c)
                 case .failed(let error): self?.end(c, reason: "failed: \(error)", closeFrame: false)
                 case .cancelled: self?.end(c, reason: "cancelled", closeFrame: false)
                 default: break
@@ -582,6 +721,12 @@ final class SocketServer {
         c.ended = true
         clients[c.id] = nil
         c.asker.leave()  // this client's picks still waiting on an app must not raise a window for nobody (the menu's are not touched)
+        for job in c.jobs {
+            job.timer?.cancel()
+            job.timer = nil
+            if job.end() { job.task?.cancel() }
+        }
+        c.jobs = []
         if active === c {
             active = nil
             cancelPendingDown()
@@ -651,11 +796,23 @@ final class SocketServer {
         }
 
         guard c.authed else {
-            if t == "hello", let token = msg["token"] as? String, token == Settings.token {
+            guard t == "hello" else {
+                deny(c, why: "first frame was not hello")
+                return
+            }
+            if let proof = msg["proof"] as? String {
+                // The native WebSocket client proves the token by authenticating the challenge.
+                if Self.proofIsValid(proof, nonce: c.nonce, challenged: c.challenged) {
+                    c.version = Self.integer(msg["v"], in: 0...2) == 2 ? 2 : 1
+                    authenticate(c)
+                } else {
+                    deny(c, why: c.challenged ? "wrong proof" : "proof without a challenge")
+                }
+            } else if let token = msg["token"] as? String, Self.tokenIsValid(token) {
                 c.version = Self.integer(msg["v"], in: 0...2) == 2 ? 2 : 1
-                authenticate(c)
+                authenticate(c)  // the web page cannot sign over http, so it still sends the token
             } else {
-                deny(c, why: t == "hello" ? "wrong token" : "first frame was not hello")
+                deny(c, why: "wrong token")
             }
             return
         }
@@ -746,6 +903,8 @@ final class SocketServer {
             handleAnnot(c, msg)
         case "pages":
             handlePages(c, msg)
+        case "img":
+            handleImage(c, msg)
         case "hello":
             break
         default:
@@ -933,6 +1092,25 @@ final class SocketServer {
         sendTarget(c, why: why)
     }
 
+    private func sendChallenge(_ c: Client) {
+        guard !c.ended, !c.authed, !c.challenged else { return }
+        c.challenged = true
+        send(c, ["t": "challenge", "nonce": c.nonce.base64EncodedString()])
+    }
+
+    /// HMAC-SHA256 with the token's UTF-8 bytes as the key and the nonce as the message; compared in constant time.
+    private static func proofIsValid(_ proof: String, nonce: Data, challenged: Bool) -> Bool {
+        guard challenged, let given = Data(base64Encoded: proof) else { return false }
+        return HMAC<SHA256>.isValidAuthenticationCode(given, authenticating: nonce, using: SymmetricKey(data: Data(Settings.token.utf8)))
+    }
+
+    /// The raw token from the page, also compared in constant time (both sides are signed with a throwaway key first).
+    private static func tokenIsValid(_ given: String) -> Bool {
+        let key = SymmetricKey(size: .bits256)
+        let expected = HMAC<SHA256>.authenticationCode(for: Data(Settings.token.utf8), using: key)
+        return HMAC<SHA256>.isValidAuthenticationCode(expected, authenticating: Data(given.utf8), using: key)
+    }
+
     private func authenticate(_ c: Client) {
         if let old = active, old !== c {
             end(old, reason: "replaced by newer client \(c.id)", farewell: "replaced", closeFrame: true)
@@ -966,12 +1144,13 @@ final class SocketServer {
         })
     }
 
-    private func write(_ conn: NWConnection, _ msg: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: msg) else { return }
+    private func write(_ conn: NWConnection, _ msg: [String: Any], then: (@Sendable () -> Void)? = nil) {
+        guard let data = try? JSONSerialization.data(withJSONObject: msg) else { then?(); return }
         let meta = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "text", metadata: [meta])
         conn.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { error in
             if let error { log.error("send failed: \(error, privacy: .public)") }
+            then?()
         })
     }
 }

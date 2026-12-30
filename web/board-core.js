@@ -237,6 +237,13 @@ function createBoard() {
     pushStep({ k: 'add', s: n });
   };
   const stepItems = (st) => (st.k === 'add' ? [st.s] : st.items.map((it) => it.s));
+  // Image `k`'s cache entry, loading it if it is not there, so whatever is drawn gets loaded: after an undo, a redo or a replay alike.
+  const picture = (k) => {
+    if (!images.has(k)) {
+      loadImage(images, k).done.then(() => { touch(items.filter((it) => it.kind === 'image' && it.img === k)); if (board.onImage) board.onImage(); });
+    }
+    return images.get(k);
+  };
 
   // Let go of decoded images that are neither on the board nor in its undo or redo history, so a long
   // session does not hold dozens of decoded 4K pictures. Runs on reset and clear. (The picture stays on
@@ -311,7 +318,7 @@ function createBoard() {
         if (n.id >= idSeq) idSeq = n.id + 1;
         pushStep({ k: 'add', s: n });
         touch([n]);
-        loadImage(images, n.img).done.then(() => { touch([n]); if (board.onImage) board.onImage(); });
+        picture(n.img);
         break;
       }
       case 'shape': {   // a line, arrow, rectangle or ellipse from corner (x0, y0) to corner (x1, y1); one undo step
@@ -435,8 +442,13 @@ function createBoard() {
     },
     // Set by the page: called after a pasted image finishes loading, so it can redraw.
     onImage: null,
-    // The cache entry for image `k` ({ el, state }), or undefined if it was never asked for or was dropped.
-    image: (k) => images.get(k),
+    // The store has picture `k` now: forget a failed load, so drawing it loads it again.
+    forget(k) {
+      if (images.get(k)?.state !== 'failed') return;
+      images.delete(k);
+      touch(items.filter((it) => it.kind === 'image' && it.img === k));
+    },
+    image: picture,   // the cache entry for image `k` ({ el, state })
     canUndo: () => undoStack.length > 0,
     canRedo: () => redoStack.length > 0,
     nextId: () => idSeq,
@@ -445,7 +457,7 @@ function createBoard() {
     // Wait for the current pictures to settle and report whether all of them loaded.
     async imagesReady() {
       for (;;) {
-        const pictures = items.filter((it) => it.kind === 'image').map((it) => loadImage(images, it.img));
+        const pictures = items.filter((it) => it.kind === 'image').map((it) => picture(it.img));
         const waiting = pictures.filter((e) => e.state === 'loading');
         if (!waiting.length) return pictures.every((e) => e.state === 'ready');
         await Promise.all(waiting.map((e) => e.done));

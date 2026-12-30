@@ -6,7 +6,7 @@
 
 **Your iPad and Apple Pencil, working as a drawing tablet for your Mac.**
 
-PencilPad turns an iPad and an Apple Pencil into a pen tablet for your Mac over your local network. There is nothing to install on the iPad. The Mac app serves a web page, you open it in Safari and add it to the Home Screen, and the Pencil starts driving the cursor.
+PencilPad turns an iPad and an Apple Pencil into a pen tablet for your Mac. Open the Mac's web page in Safari and add it to the Home Screen, or build the native iPad app from this repository.
 
 Everything runs on your own network. Nothing loads from the internet while you use it.
 
@@ -62,6 +62,7 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 - Pen, marker, and eraser, plus shapes (line, arrow, rectangle, ellipse), text labels, and sticky notes.
 - Paste an image from the Mac clipboard onto the board.
 - Copy the board to the clipboard as a PNG, or save it to the Desktop as a PNG. If a pasted picture cannot be read, Copy and Save stop and the iPad explains why.
+- The Mac has 30 seconds to prepare a Copy or Save and up to 100 seconds for Save all. If it runs out of time before delivery, the iPad says **The Mac took too long**. A canceled copy preserves the clipboard and a canceled save leaves the Desktop alone. Tapping one that is still waiting says it is still in progress.
 - Backgrounds: dark, white, grid, or dots. Undo is on the iPad toolbar and redo is under More. Opening More keeps a text or sticky note draft open. Undo and Redo discard the draft.
 - Next page: one tap keeps the page you drew, slides it off to the left, and gives you a fresh one to keep drawing on, on the iPad and in the Board window. Pages pile up on the iPad (a reload keeps them; a page that cannot be stored stays on the board, and the page says so), and Save all writes every page to a new Desktop folder as `Page 01.png`, `Page 02.png`, and so on, plus one `Pages.pdf`.
 - Tabs in the same browser share the kept pages. Save all keeps any pages added during the save. If a pasted picture cannot be read, Save all reports the affected page and keeps the pile.
@@ -76,8 +77,8 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 ## Features
 
 - Works over the local network only, with nothing loading from the internet.
-- No app to install on the iPad. It is a web page you add to the Home Screen.
-- A secure link with a token pairs the iPad. No input is accepted until the page proves that token.
+- No app needed on the iPad: the page runs in Safari from the Home Screen, or use the native iPad app.
+- A link with a token pairs the iPad. The Mac accepts input after the client proves it has that token.
 - Pencil only for the cursor, so a resting palm does nothing.
 - Mouse mode and Board mode, picked on the iPad.
 - Board window made for sharing in a video call.
@@ -87,6 +88,20 @@ One worded row on top holds what you use mid-call; everything else is one tap aw
 - Next page in Board mode: keep every page you draw during a call, then save them all at once as PNGs and one PDF.
 - Undo, Redo, and Escape buttons send those keys to the Mac (Redo and Escape are under More).
 - Menu bar app with no Dock icon. It opens at login once it is installed in Applications.
+
+## The iPad app
+
+The native iPad app (`ios/`) connects to a Mac build from this checkout. It shares the web client's Mouse, Board, and Annotate commands and uses a challenge response for WebSocket pairing.
+
+- Needs iPadOS 17 or later, an iPad from the [supported list](#supported-ipads-and-pencils) that runs it, and the PencilPad Mac app. The page still works on iPads that stop at iPadOS 16.
+- Uses Bonjour to find the Mac on shared Wi-Fi or Apple's direct iPad-to-Mac link. To pair, choose **Copy iPad link** in the Mac menu, then tap **Paste** in the app and pick your Mac. **Unpair** in the connection menu forgets the link.
+- Includes Mouse mode, Aim, Zoom, the window picker, Show, Annotate, and Board with Next page and Save all.
+- The Board keeps working with no Mac: **Try the Board without a Mac** on the first screen opens it, and a finger draws there too. Copy, Save, Paste and Mouse mode need the Mac.
+- One Copy, Save, or Save all runs at a time. Save all writes the pages that exist when you tap it, so a page you keep while it runs stays on the iPad. Closing the Board window on the Mac before the request is made cancels it with a message.
+- The board, the page pile and their pasted pictures are kept on the iPad, so Save all works on whichever paired Mac you use. If the Mac's Board window closes during a replay, reopening it retries the missing pictures.
+- Uses Apple frameworks only, and loads nothing from the internet. Pasted pictures travel over the paired connection.
+
+Open `ios/PencilPad.xcodeproj` in Xcode and build the `PencilPad` scheme for the iOS Simulator. For a device build, select your signing team locally. See the [App Store submission guide](docs/APP_STORE.md) and [privacy policy](docs/PRIVACY.md).
 
 ## Install
 
@@ -117,8 +132,8 @@ The Mac app serves the iPad page over HTTP on port 8710 and takes Pencil input o
 
 - macOS 15 or later.
 - Accessibility is needed for cursor control. Screen Recording is needed for Show.
-- The iPad and the Mac have to be on the same local network.
-- Pasted board images are stored on the Mac, not on the iPad.
+- The Safari page needs the iPad and Mac on the same local network. The native app also supports Apple's direct link.
+- Pasted board images are stored on the Mac. The native iPad app also keeps the ones its pages use.
 - The board is saved on the iPad, so reloading the page keeps your drawing.
 
 ## License

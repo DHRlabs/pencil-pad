@@ -145,7 +145,7 @@ final class BoardWindow: NSObject {
         let load = pageLoads
         // Ink sent just before the export is still queued; the picture must include it.
         while draining || !pending.isEmpty {
-            try? await Task.sleep(for: .milliseconds(5))
+            try await Task.sleep(for: .milliseconds(5))  // throws when the export's deadline cancels it
         }
         guard loaded, ready, pageLoads == load else { throw RenderError.unavailable }
         return try await render("return await PencilBoard.png()", arguments: [:])
