@@ -96,8 +96,8 @@ The native iPad app (`ios/`) connects to a Mac build from this checkout. It shar
 - Uses Bonjour to find the Mac on shared Wi-Fi or Apple's direct iPad-to-Mac link. To pair, choose **Copy iPad link** in the Mac menu, then tap **Paste** in the app and pick your Mac. **Unpair** in the connection menu forgets the link.
 - Includes Mouse mode, Aim, Zoom, the window picker, Show, Annotate, and Board with Next page and Save all.
 - The Board keeps working with no Mac: **Try the Board without a Mac** on the first screen opens it, and a finger draws there too. Copy, Save, Paste and Mouse mode need the Mac.
-- The board and the page pile are kept on the iPad in the app's own storage.
-- Uses Apple frameworks only, and loads nothing from the internet. The Mac's pasted pictures arrive over the paired connection.
+- The board, the page pile and their pasted pictures are kept on the iPad in the app's own storage, so Save all works on whichever paired Mac you use.
+- Uses Apple frameworks only, and loads nothing from the internet. Pasted pictures travel over the paired connection.
 
 Open `ios/PencilPad.xcodeproj` in Xcode and build the `PencilPad` scheme for the iOS Simulator. For a device build, select your signing team locally. See the [App Store submission guide](docs/APP_STORE.md) and [privacy policy](docs/PRIVACY.md).
 
@@ -131,7 +131,7 @@ The Mac app serves the iPad page over HTTP on port 8710 and takes Pencil input o
 - macOS 15 or later.
 - Accessibility is needed for cursor control. Screen Recording is needed for Show.
 - The Safari page needs the iPad and Mac on the same local network. The native app also supports Apple's direct link.
-- Pasted board images are stored on the Mac, not on the iPad.
+- Pasted board images are stored on the Mac. The native iPad app also keeps the ones its pages use.
 - The board is saved on the iPad, so reloading the page keeps your drawing.
 
 ## License
