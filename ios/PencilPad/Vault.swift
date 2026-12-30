@@ -35,16 +35,25 @@ enum Vault {
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data,
+        let status = SecItemCopyMatching(query as CFDictionary, &out)
+        if status != errSecSuccess && status != errSecItemNotFound { log.error("keychain load failed: \(status)") }
+        guard status == errSecSuccess, let data = out as? Data,
               let text = String(data: data, encoding: .utf8) else { return nil }
         return Pairing.parse(text)
     }
 
     static func save(_ text: String) {
-        SecItemDelete(base as CFDictionary)
-        var add = base
-        add[kSecValueData as String] = Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        let value: [String: Any] = [
+            kSecValueData as String: Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        var status = SecItemUpdate(base as CFDictionary, value as CFDictionary)
+        if status == errSecItemNotFound { status = SecItemAdd(base.merging(value) { $1 } as CFDictionary, nil) }
+        if status != errSecSuccess { log.error("keychain save failed: \(status)") }
+    }
+
+    static func delete() {
+        let status = SecItemDelete(base as CFDictionary)
+        if status != errSecSuccess && status != errSecItemNotFound { log.error("keychain delete failed: \(status)") }
     }
 }

@@ -48,6 +48,8 @@ final class Session {
     @ObservationIgnored private let finder = Finder()
     @ObservationIgnored private lazy var frames = FramePipe(session: self)
     @ObservationIgnored private var pairing: Pairing?
+    /// A pasted link the Mac has not accepted yet. It goes to the Keychain at the Mac's hello, never before.
+    @ObservationIgnored private var unsavedLink: String?
     @ObservationIgnored private var wantMac: String?
     @ObservationIgnored private var link: Link?
     @ObservationIgnored private(set) var linkGen = 0
@@ -240,12 +242,12 @@ final class Session {
             pairingNote = "That is not a PencilPad link. On the Mac choose Copy iPad link in the PencilPad menu, then tap Paste again."
             return
         }
-        Vault.save(text)
         pairing = p
+        unsavedLink = text
+        forgetMac()   // the link may be another Mac's: the user picks
         pairingNote = nil
         halted = nil
         phase = .searching
-        showToast("Paired")
         resetConnection()
     }
 
@@ -261,6 +263,7 @@ final class Session {
     }
 
     func pairAgain() {
+        board.finishEditor()
         pairingNote = nil
         halted = nil
         pairing = nil  // the old link stays in the Keychain until a new one is pasted, but nothing reconnects with it meanwhile
@@ -270,10 +273,23 @@ final class Session {
         phase = .needsPairing
     }
 
+    private func forgetMac() {
+        wantMac = nil
+        macName = ""
+    }
+
+    /// Forgets the link and the Mac, here and in the Keychain.
+    func unpair() {
+        Vault.delete()
+        UserDefaults.standard.removeObject(forKey: "pencilpad.lastMac")
+        unsavedLink = nil
+        forgetMac()
+        pairAgain()
+    }
+
     func choose(_ mac: FoundMac) {
-        wantMac = mac.name
+        wantMac = mac.name   // remembered across launches at the Mac's hello
         macName = mac.name
-        UserDefaults.standard.set(mac.name, forKey: "pencilpad.lastMac")
         resetConnection()
     }
 
@@ -425,7 +441,7 @@ final class Session {
         retryItem = nil
         dropLink()
         phase = kind
-        if kind == .denied { pairingNote = "The Mac did not accept that link. Choose Copy iPad link in the PencilPad menu on the Mac, then paste it here." }
+        if kind == .denied { pairingNote = "The Mac did not accept that link. Choose Copy iPad link in the PencilPad menu on the Mac you want, paste it here, then pick that Mac." }
     }
 
     /// Replaced: tap to take the Mac back. The newest one wins.
@@ -486,6 +502,11 @@ final class Session {
             phase = .live
             notePencil()  // a fresh idle period starts when the connection does
             if !macName.isEmpty, Debug.host == nil { UserDefaults.standard.set(macName, forKey: "pencilpad.lastMac") }
+            if let text = unsavedLink {   // accepted: this link is the pairing from now on
+                unsavedLink = nil
+                Vault.save(text)
+                showToast("Paired")
+            }
             setTarget(Self.parseTarget(m["target"]) ?? screens.first(where: \.main).map { TargetInfo(id: $0.id, name: $0.name, w: $0.w, h: $0.h, app: nil) })
         case "screens":
             screens = Self.parseScreens(m["screens"])

@@ -324,6 +324,7 @@ private struct StatusPill: View {
                 }
             }
             Button("Pair again…", systemImage: "link") { s.press { s.pairAgain() } }
+            Button("Unpair", systemImage: "trash", role: .destructive) { s.press { s.unpair() } }
         } label: {
             HStack(spacing: 8) {
                 Circle().fill(color).frame(width: 9, height: 9)
