@@ -94,6 +94,7 @@ final class BoardController {
     @ObservationIgnored private var replayAnswered = false
     @ObservationIgnored private var replayPending = false
     @ObservationIgnored private var replaying = false
+    @ObservationIgnored private var opening = 0   // moves when the Board window closes, so an older replay stays quiet
     @ObservationIgnored private var export: Export?
     @ObservationIgnored private var exportSeq = 0
     // Pictures: the bytes are kept on the iPad, only the ones on screen are decoded, and one loads at a time.
@@ -244,13 +245,13 @@ final class BoardController {
     private func replayIfNeeded() {
         guard replayPending, !replaying, boardOpen == true else { return }
         replaying = true
-        let conn = connection, owner = export?.id
+        let conn = connection, open = opening, owner = export?.id
         let current: @MainActor () -> Bool = { [weak self] in
-            self?.connection == conn && self?.boardOpen == true && (owner == nil || self?.export?.id == owner)
+            self?.connection == conn && self?.opening == open && self?.boardOpen == true && (owner == nil || self?.export?.id == owner)
         }
         Task {
             let given = await giveMac(while: current) { [model] in model.shownImageIds() }
-            guard conn == connection, isReady() else { return }
+            guard conn == connection, open == opening, isReady() else { return }
             replaying = false
             guard current() else { replayIfNeeded(); return }
             guard given else {
@@ -275,7 +276,11 @@ final class BoardController {
             let wasOpen = boardOpen == true
             boardOpen = (m["open"] as? Bool) ?? false
             stateOnConn = true
-            if wasOpen, boardOpen == false, export?.sent == false { failExport("The Board window was closed on the Mac. Nothing was saved or copied") }
+            if wasOpen, boardOpen == false {
+                opening += 1
+                replaying = false   // reopening starts a fresh one
+                if export?.sent == false { failExport("The Board window was closed on the Mac. Nothing was saved or copied") }
+            }
             replayIfNeeded()
             checkExport()
             revision += 1
