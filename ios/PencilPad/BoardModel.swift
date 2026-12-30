@@ -60,6 +60,12 @@ func jint(_ any: Any?) -> Int? {
     return v.isFinite && v == v.rounded() && abs(v) < 9e15 ? Int(v) : nil
 }
 
+/// A width or height from the Mac: a finite number from 1 to 100,000, else nil. Anything else could later trap an Int conversion.
+func jsize(_ any: Any?) -> Double? {
+    let v = jnum(any, 0)
+    return v >= 1 && v <= 100_000 ? v : nil
+}
+
 private func hexColor(_ any: Any?, _ d: String) -> String {
     guard let s = any as? String, s.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil else { return d }
     return s.lowercased()

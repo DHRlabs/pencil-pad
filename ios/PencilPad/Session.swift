@@ -547,16 +547,14 @@ final class Session {
 
     private static func parseScreens(_ any: Any?) -> [ScreenInfo] {
         ((any as? [[String: Any]]) ?? []).compactMap { d in
-            guard let id = d["id"] as? String else { return nil }
-            return ScreenInfo(id: id, name: d["name"] as? String ?? "", w: (d["w"] as? NSNumber)?.doubleValue ?? 0,
-                              h: (d["h"] as? NSNumber)?.doubleValue ?? 0, main: d["main"] as? Bool ?? false)
+            guard let id = d["id"] as? String, let w = jsize(d["w"]), let h = jsize(d["h"]) else { return nil }
+            return ScreenInfo(id: id, name: d["name"] as? String ?? "", w: w, h: h, main: d["main"] as? Bool ?? false)
         }
     }
 
     private static func parseTarget(_ any: Any?) -> TargetInfo? {
-        guard let d = any as? [String: Any], let id = d["id"] as? String else { return nil }
-        return TargetInfo(id: id, name: d["name"] as? String ?? "", w: (d["w"] as? NSNumber)?.doubleValue ?? 0,
-                          h: (d["h"] as? NSNumber)?.doubleValue ?? 0, app: d["app"] as? String, gen: jint(d["gen"]))
+        guard let d = any as? [String: Any], let id = d["id"] as? String, let w = jsize(d["w"]), let h = jsize(d["h"]) else { return nil }
+        return TargetInfo(id: id, name: d["name"] as? String ?? "", w: w, h: h, app: d["app"] as? String, gen: jint(d["gen"]))
     }
 
     // MARK: Targets
@@ -648,10 +646,9 @@ final class Session {
         guard windowsOpen else { return }  // closed before the Mac answered
         windowsLoaded = true
         windows = ((any as? [[String: Any]]) ?? []).compactMap { d in
-            guard let id = (d["id"] as? NSNumber)?.intValue else { return nil }
+            guard let id = jint(d["id"]), let w = jsize(d["w"]), let h = jsize(d["h"]) else { return nil }
             return WindowItem(id: id, app: d["app"] as? String ?? "", title: d["title"] as? String ?? "",
-                              w: (d["w"] as? NSNumber)?.intValue ?? 0, h: (d["h"] as? NSNumber)?.intValue ?? 0,
-                              current: d["current"] as? Bool ?? false)
+                              w: Int(w), h: Int(h), current: d["current"] as? Bool ?? false)
         }
     }
 

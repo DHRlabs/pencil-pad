@@ -377,8 +377,7 @@ final class BoardController {
 
     /// Centered, as large as fits in 80% of the board, keeping the picture's shape.
     private func placeImage(_ m: [String: Any]) {
-        let pw = jnum(m["w"], 0), ph = jnum(m["h"], 0)
-        guard let img = m["img"] as? String, pw > 0, ph > 0 else { return }
+        guard let img = m["img"] as? String, let pw = jsize(m["w"]), let ph = jsize(m["h"]) else { return }
         let s = min(Self.pasteFit * 16 / pw, Self.pasteFit * 9 / ph)
         let w = pw * s / 16, h = ph * s / 9
         inkOp(["op": "image", "id": model.nextId(), "img": img, "x": r5((1 - w) / 2), "y": r5((1 - h) / 2), "w": r5(w), "h": r5(h)])
