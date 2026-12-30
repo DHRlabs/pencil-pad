@@ -609,7 +609,7 @@ final class BoardController {
     func onImage(_ m: [String: Any]) {
         guard let k = m["k"] as? String else { return }
         if m["op"] as? String == "have" {
-            if asking?.k == k { answer(m["ok"] as? Bool == true) }
+            if let a = asking, a.k == k, jint(m["rid"]) == a.id { answer(m["ok"] as? Bool == true) }
             return
         }
         guard var got = loading, got.fromMac, got.k == k else { return }
@@ -706,7 +706,7 @@ final class BoardController {
                 let kept = await BoardStore.offMain { BoardStore.hasPicture(k) }
                 guard current() else { break }
                 guard kept else { continue }
-                var has = await ask(k) { _ in self.send(#"{"t":"img","op":"check","k":"\#(k)"}"#) }
+                var has = await ask(k) { id in self.send(#"{"t":"img","op":"check","k":"\#(k)","rid":\#(id)}"#) }
                 if has == false && current() {
                     let data = await BoardStore.offMain { BoardStore.loadPicture(k) }
                     guard current(), let data else { break }
@@ -758,7 +758,7 @@ final class BoardController {
             armAsk(id)
             let part = data.subdata(in: i * Self.putPart..<min((i + 1) * Self.putPart, data.count)).base64EncodedString()
             let sent = await withCheckedContinuation { c in
-                sendThen(#"{"t":"img","op":"put","k":"\#(k)","i":\#(i),"n":\#(n),"data":"\#(part)"}"#) { c.resume(returning: $0) }
+                sendThen(#"{"t":"img","op":"put","k":"\#(k)","rid":\#(id),"i":\#(i),"n":\#(n),"data":"\#(part)"}"#) { c.resume(returning: $0) }
             }
             if !sent {
                 if asking?.id == id { answer(nil) }

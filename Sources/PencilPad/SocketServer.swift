@@ -413,7 +413,7 @@ final class SocketServer {
             c.pictures.append(k)
             sendPictures(c)
         case "check":
-            send(c, ["t": "img", "op": "have", "k": k, "ok": BoardImages.has(k)])
+            send(c, ["t": "img", "op": "have", "k": k, "ok": BoardImages.has(k), "rid": msg["rid"] ?? NSNull()])
         case "put":
             takePicture(c, k, msg)
         default:
@@ -448,7 +448,7 @@ final class SocketServer {
     private func takePicture(_ c: Client, _ k: String, _ msg: [String: Any]) {
         func refuse() {
             c.upload = nil
-            send(c, ["t": "img", "op": "have", "k": k, "ok": false])
+            send(c, ["t": "img", "op": "have", "k": k, "ok": false, "rid": msg["rid"] ?? NSNull()])
         }
         guard let n = Self.integer(msg["n"], in: 1...4096), let i = Self.integer(msg["i"], in: 0...(n - 1)),
               let part = (msg["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return refuse() }
@@ -463,7 +463,7 @@ final class SocketServer {
             let ok = await Task.detached { BoardImages.keep(data, as: k) }.value
             log.notice("board picture \(k, privacy: .public) from the iPad: \(ok ? "stored" : "refused", privacy: .public), \(data.count) bytes")
             if ok { board.apply(["t": "picture", "k": k]) }  // the window may remember that it could not load it
-            send(c, ["t": "img", "op": "have", "k": k, "ok": ok])
+            send(c, ["t": "img", "op": "have", "k": k, "ok": ok, "rid": msg["rid"] ?? NSNull()])
         }
     }
 
