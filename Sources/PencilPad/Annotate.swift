@@ -610,12 +610,13 @@ final class Annotation: NSObject {
         guard targets.current.id == "window", let pid = targets.windowPID else { return (gen, { (nil, "No window is the target") }) }
         guard let windowID = targets.windowID else { return (gen, { (nil, "That window can't be told apart from the others on this Mac, so it was not saved") }) }
         let marks = store
-        return (gen, { [self] in await write(windowID: windowID, pid: pid, marks: marks) })
+        let date = Date()
+        return (gen, { [self] in await write(windowID: windowID, pid: pid, marks: marks, date: date) })
     }
 
     /// Captures window `windowID` by itself with ScreenCaptureKit (a covered window saves right, no cursor, no shadow, a window
     /// partly past a screen's edge whole) at its full pixel size, lays the frozen marks over it, and writes the PNG to the Desktop.
-    private func write(windowID: CGWindowID, pid: pid_t, marks: MarkStore) async -> (name: String?, why: String?) {
+    private func write(windowID: CGWindowID, pid: pid_t, marks: MarkStore, date: Date) async -> (name: String?, why: String?) {
         let captured = await Self.capture(windowID: windowID, pid: pid)  // all of ScreenCaptureKit's setup and capture run off the input actor
         guard let shot = captured.image?.image else { return (nil, captured.why ?? "Screen capture failed") }
         var inkURL: String?
@@ -642,7 +643,7 @@ final class Annotation: NSObject {
                     overlay = image
                 }
                 guard let png = Self.composite(base.image, overlay) else { throw SaveError.encode }
-                return try SocketServer.saveToDesktop(kind: "Annotation", suffix: ".png") { try png.write(to: $0) }
+                return try SocketServer.saveToDesktop(kind: "Annotation", suffix: ".png", date: date) { try png.write(to: $0) }
             }.value
             log.notice("annotate saved \(name, privacy: .public) \(shot.width)x\(shot.height), \(count) strokes")
             return (name, nil)

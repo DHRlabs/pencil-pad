@@ -11,13 +11,14 @@ final class ExportJob: @unchecked Sendable {
     private var ended = false
     private var committed = false
     @MainActor var task: Task<Void, Never>?
+    @MainActor var timer: DispatchWorkItem?
 
     init(seconds: Int) { deadline = .now() + .seconds(seconds) }
 
     /// Still wanted and on time. Asked before each step of the work.
     var inTime: Bool { lock.withLock { !ended && (committed || DispatchTime.now() < deadline) } }
 
-    /// Asked right before the one step that puts a file on the Desktop. After a yes, the answer is the work's.
+    /// Claims delivery before changing the clipboard or moving a file. The work then finishes and answers.
     func commit() -> Bool {
         lock.withLock {
             committed = !ended && DispatchTime.now() < deadline
@@ -494,13 +495,14 @@ final class SocketServer {
                     log.notice("board save: \(name, privacy: .public), \(data.count) bytes")
                     return ["ok": true, "name": name]
                 }
-                // Off the main thread: a clipboard that does not answer must not hold up input or the deadline.
-                let ok = await Task.detached {
-                    guard job.inTime else { return false }
-                    NSPasteboard.general.clearContents()
-                    guard job.inTime else { return false }
-                    return NSPasteboard.general.setData(data, forType: .png)
-                }.value
+                let ok = await withCheckedContinuation { continuation in
+                    Self.clipboardWrites.async {
+                        let clipboard = NSPasteboard.general
+                        guard job.commit() else { continuation.resume(returning: false); return }
+                        clipboard.clearContents()
+                        continuation.resume(returning: clipboard.setData(data, forType: .png))
+                    }
+                }
                 log.notice("board copy: \(ok ? "ok" : "failed", privacy: .public), \(data.count) bytes")
                 return ["ok": ok]
             } catch BoardWindow.RenderError.missingPicture {
@@ -514,6 +516,8 @@ final class SocketServer {
 
     /// The most the Mac spends on a Copy or Save.
     private static let exportLimit = 30
+    private static let clipboardWrites = DispatchQueue(label: "PencilPad clipboard writes")
+    nonisolated private static let desktopMoves = NSLock()
 
     /// Runs one export and answers it once: with what `work` returns, or with `tooLong` when its time is up. Running out of
     /// time does nothing else. A client that goes takes its exports with it.
@@ -523,6 +527,8 @@ final class SocketServer {
         c.jobs.append(job)
         @MainActor func answer(_ result: [String: Any]) {
             guard let i = c.jobs.firstIndex(where: { $0 === job }) else { return }
+            job.timer?.cancel()
+            job.timer = nil
             c.jobs.remove(at: i)
             send(c, reply.merging(result) { $1 })
         }
@@ -531,7 +537,7 @@ final class SocketServer {
             let result = await work(job)
             answer(job.inTime ? result : late)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds)) {
+        let timer = DispatchWorkItem {
             MainActor.assumeIsolated {
                 guard job.end() else { return }
                 job.task?.cancel()
@@ -539,39 +545,41 @@ final class SocketServer {
                 answer(late)
             }
         }
+        job.timer = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(seconds), execute: timer)
     }
 
     /// "PencilPad <kind> <yyyy-MM-dd at HH.mm.ss>" in local time: what Desktop saves are named, before any extension.
-    nonisolated static func desktopStem(_ kind: String) -> String {
+    nonisolated private static func desktopStem(_ kind: String, date: Date) -> String {
         let clock = DateFormatter()
         clock.locale = Locale(identifier: "en_US_POSIX")  // the format is part of the name, not the locale
         clock.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        return "PencilPad \(kind) \(clock.string(from: Date()))"
+        return "PencilPad \(kind) \(clock.string(from: date))"
     }
 
     /// `build` makes a file or folder in a private temporary folder, which is then moved to the Desktop in one step, as
     /// "PencilPad <kind> <time><suffix>"; a taken name gets " 2", " 3". Returns that name. Nothing on the Desktop is ever
     /// deleted or overwritten, and a `job` out of time moves nothing.
-    nonisolated static func saveToDesktop(kind: String, suffix: String, job: ExportJob? = nil, build: (URL) throws -> Void) throws -> String {
+    nonisolated static func saveToDesktop(kind: String, suffix: String, date: Date = Date(), job: ExportJob? = nil,
+                                         build: (URL) throws -> Void) throws -> String {
         let files = FileManager.default
         let desktop = files.urls(for: .desktopDirectory, in: .userDomainMask)[0]
-        let staging = files.temporaryDirectory.appendingPathComponent("PencilPad-\(UUID().uuidString)", isDirectory: true)
-        try files.createDirectory(at: staging, withIntermediateDirectories: false)
+        let staging = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: desktop, create: true)
         defer { try? files.removeItem(at: staging) }
         let item = staging.appendingPathComponent("item")
         try build(item)
-        _ = try? files.contentsOfDirectory(atPath: desktop.path)  // a macOS permission prompt is answered here, before the time check
-        guard job?.commit() ?? true else { throw CancellationError() }
-        let stem = desktopStem(kind)
-        var n = 1
-        while true {
-            let name = (n == 1 ? stem : "\(stem) \(n)") + suffix
-            do {
-                try files.moveItem(at: item, to: desktop.appendingPathComponent(name))
-                return name
-            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+        _ = try files.contentsOfDirectory(atPath: desktop.path)  // resolve Desktop permission before claiming delivery
+        let stem = desktopStem(kind, date: date)
+        return try desktopMoves.withLock {
+            var n = 1
+            var destination = desktop.appendingPathComponent(stem + suffix)
+            while files.fileExists(atPath: destination.path) {
                 n += 1
+                destination = desktop.appendingPathComponent("\(stem) \(n)" + suffix)
             }
+            guard job?.commit() ?? true else { throw CancellationError() }
+            try files.moveItem(at: item, to: destination)
+            return destination.lastPathComponent
         }
     }
 
@@ -713,7 +721,11 @@ final class SocketServer {
         c.ended = true
         clients[c.id] = nil
         c.asker.leave()  // this client's picks still waiting on an app must not raise a window for nobody (the menu's are not touched)
-        for job in c.jobs where job.end() { job.task?.cancel() }
+        for job in c.jobs {
+            job.timer?.cancel()
+            job.timer = nil
+            if job.end() { job.task?.cancel() }
+        }
         c.jobs = []
         if active === c {
             active = nil
