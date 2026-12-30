@@ -16,7 +16,7 @@ PencilPad sends no data to DHR Labs. It has no accounts, analytics, advertising,
 | The pairing link | Keychain, this iPad only | Until you unpair or pair with another Mac |
 | Toolbar choices, zoom areas, and the last Mac's name | The app's settings | Until you delete the app |
 
-Each Mac that pastes a picture, or receives it from the iPad, stores it in `~/Library/Application Support/PencilPad/Images` until you delete them, and writes the exports you ask for to its Desktop.
+Each Mac that pastes a picture, or receives it from the iPad, stores it in `~/Library/Application Support/PencilPad/Images` until you delete it, and writes the exports you ask for to its Desktop.
 
 ## How to delete it
 
